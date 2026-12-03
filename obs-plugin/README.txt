@@ -1,4 +1,4 @@
-﻿FreakShow OBS Scene Bridge 2.1.0
+FreakShow OBS Scene Bridge 2.1.0
 ================================
 
 OBS Studio33.0.3 Windows x64, FreakShow1.6.5 oder neuer.
@@ -9,7 +9,7 @@ Installation / Aktualisierung
    obs-plugins/64bit/freakshow-obs.dll ist das Plugin;
    bin/64bit/libturbojpeg.dll ist die mitgelieferte Bildbibliothek.
 3. FreakShow über das passende Setup-/Updatepaket aktualisieren, OBS starten.
-4. FreakShow: Einstellungen → Verbindungen → OBS · Szenenübertragung.
+4. FreakShow ab1.6.8: Einstellungen → OBS; bei älteren Versionen unter Verbindungen.
    In OBS: Werkzeuge → WebSocket-Servereinstellungen aktivieren und absichern.
 5. In OBS unter Werkzeuge → FreakShow-Verbindung einen eindeutigen OBS-Namen,
    lokale IPv4-Adresse/Netzwerkschnittstelle und Bild-Port wählen. Das Fenster
@@ -17,7 +17,7 @@ Installation / Aktualisierung
    Für LAN die entsprechende eigene IP oder alle IPv4-Schnittstellen wählen.
    Änderungen gelten ab der nächsten FreakShow-Verbindung.
 6. In FreakShow OBS-Rechner, WebSocket-Port und Passwort eintragen. Bei zwei Rechnern
-   die LAN-Adresse des OBS-Rechners verwenden verwenden. Der Bind-Modus wird jetzt direkt in OBS festgelegt.
+   die LAN-Adresse des OBS-Rechners verwenden. Der Bind-Modus wird jetzt direkt in OBS festgelegt.
    Der separate Bildport (Standard18084) muss zwischen beiden Rechnern erreichbar
    sein. Es werden keine Firewallregeln automatisch verändert.
 7. Speichern & verbinden. Danach Overlays → + → OBS-Szene hinzufügen.

@@ -1,7 +1,7 @@
 {
-    "version":  "1.6.9",
+    "version":  "1.6.10",
     "minimumVersion":  "1.0.1",
-    "packageUrl":  "https://github.com/kappiderfreak/FreakShow/releases/download/v1.6.9/FreakShow-update-1.6.9.zip",
-    "sha256":  "311f300b1ef52f81100799d2d6bc3d651cb9226995c05d63141193d24a3d5218",
-    "releaseUrl":  "https://github.com/kappiderfreak/FreakShow/releases/tag/v1.6.9"
+    "packageUrl":  "https://github.com/kappiderfreak/FreakShow/releases/download/v1.6.10/FreakShow-update-1.6.10.zip",
+    "sha256":  "e5d34c1b669775e0220f8e6aa3acaff81d6a2fc0bdb4cd47c3ebdb1a73071327",
+    "releaseUrl":  "https://github.com/kappiderfreak/FreakShow/releases/tag/v1.6.10"
 }
