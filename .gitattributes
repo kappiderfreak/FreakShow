@@ -1,0 +1,9 @@
+# Embedded assets and native build provenance must retain their exact bytes.
+app/** -text
+obs-plugin/** -text
+EmbeddedBridge.ps1 -text
+*.sb -text
+*.import.txt -text
+
+# Keep generated Streamer.bot imports independent of Windows autocrlf settings.
+*.cs text eol=lf
