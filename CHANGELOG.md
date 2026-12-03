@@ -1,5 +1,126 @@
 # FreakShow – Änderungen
 
+## 1.6.10
+
+- Die Vorschau der Gesamtübersicht passt auf breiten Fenstern in die Höhe zwischen Hinweisen und Bedienelementen. Dadurch entfällt die zusätzliche rechte Editor-Scrollleiste, ohne Speicherfelder abzuschneiden oder das Seitenverhältnis zu ändern. Schmale Fenster scrollen weiterhin mit der Seite.
+
+## 1.6.9
+
+- Gesamtübersicht folgt dem Video-Reiter: gemeinsame 320px-Listenspalte, bündiger Titel/Trennstrich und Scrollbereich sowie kompakte Zeilen mit identischen Maßen, Schrift- und Auswahlzuständen. Typ, vollständiger Name im Hinweis und An/Aus-Status bleiben erkennbar.
+- Filter und Suche stehen kompakt über der Liste, die Erläuterung bei der Bearbeitung. Positionieren, Gruppenbindung und Speichern bleiben unverändert; Desktop links/rechts, schmale Fenster gestapelt.
+
+## 1.6.8
+
+- Gesamtlautstärke und Nur-Ton-Stumm lassen sich auch über die freigegebene LAN-Bedienseite speichern. Eine eigene, auf Lautstärke/Stumm begrenzte Route erhält die lokalen Schutzregeln für Programmordner, Sicherungen und weitere administrative Einstellungen.
+- Der Füllbalken der Gesamtlautstärke folgt jetzt beim Laden und Verstellen dem tatsächlichen Prozentwert. Gespeicherte Werte erreichen die eigenen Medien und die HTML-Ausgabe weiterhin ohne Wiedergabeneustart.
+- OBS-Szenenübertragung und Plugin-ZIP stehen im eigenen Einstellungsbereich OBS. Der Bereich Verbindungen enthält die übrigen Anbindungen.
+
+## 1.6.7
+
+- Übersicht verwendet dieselbe themenabhängige Scrollleiste wie die bestehenden Inhaltslisten. Der Listeninhalt erhält Platz neben dem Scrollbalken.
+- Der vorhandene linke Randknopf klappt nun auch die Übersichtsliste ein und aus. Editorfläche, Animation, Tastaturfokus und gespeicherter Zustand folgen den anderen Bereichen; auf schmalen Fenstern bleibt kein leerer Listenbereich stehen. Auswahl, Filter und Positionsentwurf bleiben beim Ein-/Ausblenden erhalten.
+
+## 1.6.6
+
+- Einstellungen / Verbindungen / OBS bietet das Windows-Plugin 2.1.0 direkt als ZIP an, einschließlich Versionsangabe und Installationsanleitung auf Deutsch, Englisch und Spanisch. Das Paket funktioniert ohne externen Downloadserver und kann auf den OBS-Rechner übertragen werden.
+- Build prüft Paketgröße, Prüfsumme, Plugin-Binärdateien und den zugehörigen Quellstand. Fehler beim Download sind sichtbar und können erneut geprüft werden.
+- LAN-Hinweise und Verbindungsfehler werden getrennt übersetzt. OBS- und Streamer.bot-Verbindungen bleiben erhalten.
+
+## 1.6.5
+
+- OBS-Plugin2.1: Werkzeuge / FreakShow-Verbindung mit eigenem OBS-Namen, lokaler IPv4-Schnittstelle und Bild-Port. Private Konfiguration ohne Szeneneintrag; Änderungen ab nächster Verbindung.
+- FreakShow fragt Namen und Bild-Port am ausdrücklich gewählten OBS-WebSocket-Ziel ab. Verbundenes OBS, Ziel-IP/Steuerport und tatsächlicher Bild-Port werden zusammen angezeigt. Kein automatischer Wechsel zu anderen OBS-Installationen.
+- Ziel-Bildraten30/60/90/120/144, tatsächliche FPS weiterhin getrennt gemessen und durch OBS-Quelle/Hardware begrenzt. Keine ungefragte Änderung der globalen OBS-Ausgabe-Bildrate.
+- Exakt unveränderte Alphaebenen werden wiederverwendet; schnelle Konvertierung transparenter/opaker Pixel erhält verlustfreie Transparenz und RGB4:4:4. Isolierter Ultrawide-Test etwa34→50Bilder/s, keine144FPS-Zusage.
+
+## 1.6.4
+
+- OBS-Szenen über eine dauerhafte Bildverbindung: RGB4:4:4-JPEG mit separater verlustfreier Transparenz, bis4K und wählbarer Zielrate30/60FPS. Aufnahme, Kompression und Versand laufen getrennt; begrenzte Puffer verwerfen veraltete Bilder.
+- Einstellungen / Verbindungen / OBS für lokalen oder zweiten Rechner: OBS-WebSocket5, privates Passwort, Bildgröße/Qualität/LAN-Bildport, Status auf Deutsch/Englisch/Spanisch und erneuter Verbindungsversuch nach5Sekunden bei Abbruch. Intakte Verbindungen bleiben bestehen.
+- FreakShow-OBS-Plugin2.0.0 für OBS33.0.3; mehrere Vorschauen teilen Szenenbilder. Die lokale v1-Pipe bleibt als Kompatibilitätsmodus erhalten. Szenenton bleibt in OBS.
+- Bildsitzungen sind an Szene, Gerät und Herkunft gebunden und werden nach Abbruch/Neukonfiguration widerrufen. Kein Passwort oder Sitzungstoken in Bildadressen.
+- Synthetischer GPU-Test:60,0FPS bei1920×1080; echte Browserprüfung der Alpha-/Farbpixel. Physischer Zweirechnerbetrieb noch nicht gemessen.
+
+## 1.6.3
+
+- Auswahlrahmen und Eckpunkte aus Übersicht und Overlaygruppen bleiben unter dem geöffneten Einstellungsfenster; verdeckte Rahmen fangen dort keine Klicks mehr ab.
+- Zoomregler liegen weiterhin über den Editoren und unter Einstellungen. Geometrie, Positionsspeicherung, Auswahl und Zoom bleiben erhalten.
+
+## 1.6.2
+
+- Neue Layouteditoren verwenden die runden Eckpunkte samt Rand und Akzentfarbe des bestehenden Bilder-/Notizeditors. Die sichtbaren Punkte sind17Pixel groß, die unsichtbare Trefferfläche für Maus/Touch bleibt24Pixel.
+- Übersicht und Gruppenposition übernehmen die gemeinsamen Monitorradien, Raster und Themefarben. Listen, Fensterrahmen und Überschriften folgen den vorhandenen Komponenten.
+- Chat verwendet die vorhandenen FreakShow-Farbvariablen; sein separates Fenster übernimmt das gewählte Farbschema und die Oberflächenschrift auch bei Änderungen während des Betriebs.
+- Neue Einstellungen, Video-Importanzeige und OBS-FPS-Badge übernehmen vorhandene Oberflächenfarben und Schrift statt eigener Lila-Vorgaben. Funktionsabläufe bleiben erhalten.
+
+## 1.6.1
+
+- Korrektur: Optionales Chatkommando gehört zu Videos. Videos / Streamer.bot-Import bietet die Einzelauswahl; Einstellungen / Extras speichert die Vorgabe „Chatkommando bei Video-Importen“. Web-Overlays verwenden wieder ihren bisherigen C#-Dialog.
+- Eine ausdrücklich gespeicherte bisherige Kommando-Vorgabe bleibt als Übergang erhalten, bis die neue Video-Vorgabe gespeichert wird. Bestehende Bot-Kommandos werden nicht automatisch verändert.
+- Gemeinsame Gruppenfläche jetzt auch für Bilder, Videos und äußere Notizflächen: Rechtsklick auf eine benannte Gruppe / Gemeinsame Position. Künftige Mitglieder erben die Fläche, Umbenennen und Aufheben werden mitgeführt.
+- Position übernehmen in den vier Inhaltseditoren, in der Übersicht und im Gruppenfenster; optional mit Größe. Übernommen werden nur Geometriewerte, keine Trigger, Inhalte, Lautstärken oder Ausgabeschalter.
+- Übersicht enthält Notizen; reine Positionsänderungen erhalten automatische Höhe. Eine ausdrücklich übernommene feste Größe oder Gruppenfläche legt die Höhe fest. Die Vorschau automatischer Höhe ist als Schätzung gekennzeichnet.
+- Deutsch, Englisch und Spanisch, Tastatur sowie schmale Ansichten; fehlgeschlagene bestätigte Speichervorgänge lassen den Dialog bzw. Entwurf offen und rollen Geometrie und Gruppenregel zurück.
+
+## 1.6.0
+
+- Overlay-Import wahlweise mit oder ohne Chatkommando; ohne Kommando enthält er nur die Aktion und keine Kommandoverknüpfung.
+- Einstellungen / Extras speichert „Chatkommando standardmäßig hinzufügen“ für neue Importdialoge (zunächst aus). Die Einzelauswahl verändert diese Vorgabe nicht; schnelle Auswahlwechsel liefern nur den aktuellen Import.
+- Im Reiter Overlays erzeugt „Streamer.bot-Import“ eine Aktion und optional ein verknüpftes Chatkommando mit exakt dem vorhandenen Triggernamen; stabile IDs ermöglichen gezieltes Aktualisieren beim erneuten Import.
+- Importcode und identischer manueller C#-Code sind im Dialog verfügbar (DE/EN/ES). Standardquelle Twitch; zusätzliche Quellen, Rechte und Cooldowns können im Bot angepasst werden. Bestehende Custom-Event-Auslösung bleibt erhalten.
+- Optionaler Chat-Reiter unter Einstellungen / Extras per gespeichertem Häkchen aktivierbar, standardmäßig aus; kompakter bisheriger Chat bleibt erhalten.
+- Gemeinsamer Twitch-/YouTube-/Kick-Verlauf, gelieferte Ereignisse, Emotes, Rollen, optionale Profilbilder, Plattform-/Text-/Befehls-/Nutzerfilter, Scrollpause und Darstellungseinstellungen in Deutsch, Englisch und Spanisch.
+- Separates interaktives Chat-Browserfenster teilt Nachrichten, Entwurf, Ziel und bestätigten Sender mit der Hauptseite. Kein zusätzlicher Plattformclient; Wiederanbindung nach Neuladen und Schutz vor veralteten Eingabe-Rückmeldungen.
+- Zusätzliche Ereignisse werden anhand der tatsächlichen Streamer.bot-Ereignisliste abonniert. Abschalten erhält die bisherigen Chat-/Overlay-Abonnements; Nachrichten bleiben nur im begrenzten Sitzungsspeicher.
+- Roter Teppich startet Profilbild, Farbfilter und Bewegung nach abgeschlossener Bildladung/Decodierung gemeinsam; langsame Bilder verkürzen die Animation nicht mehr.
+- Fehlgeschlagene Profilbilder verbrauchen keine Begrüßung; parallele Chat-Ladeversuche und schnelle Wiederholungen nach Fehlern werden kurz gebremst. Vorschau und Ersatzrenderer sind ebenfalls abgesichert.
+- Neuer Reiter Übersicht zeigt gespeicherte Overlays, Bilder und Videos gemeinsam auf einer Monitorfläche, mit Ziehen, Eckgriffen, Pixelwerten und Tastatur-Feinjustierung.
+- Positionsentwürfe werden erst beim Speichern übernommen. Gruppenbindungen, skalierte Bilder und Video-Prozentwerte bleiben konsistent; Teilerfolge und veraltete Entwürfe werden erkannt.
+- Bilder-Speichern bestätigt tatsächliches Schreiben; atomarer Dateiaustausch erhält die vorige Konfiguration bei einem Schreibfehler und bewahrt Windows-PowerShell-kompatibles UTF-8.
+- Standardlayout mit Gruppenliste links und Editor rechts; untereinander erst bei schmalen Fenstern bis820Pixeln.
+- Overlay-Gruppen erhalten im Rechtsklick-Menü eine gemeinsame freie Position mit Monitor-Vorschau, Ziehen, Eckgriffen und Pixelwerten.
+- Alle aktuellen und später hinzugefügten Gruppenmitglieder übernehmen dieselbe Fläche; Positionsänderungen innerhalb einer gebundenen Gruppe wirken gemeinsam.
+- Gemeinsame Vorgaben bleiben beim Umbenennen erhalten und können aufgehoben werden. Aktivierung, Trigger, Ton und Zielmonitor bleiben erhalten.
+- Gruppenpositionierung unterstützt Deutsch, Englisch und Spanisch, Tastatur und Touch; Abbrechen verwirft den Entwurf und Speicherfehler rollen Änderungen zurück.
+
+## 1.5.10
+
+- Vollständiger Streamer.bot-Import 1.1.0 mit sechs konsistent generierten Aktionen und festen IDs.
+- Korrelierte Chat-/Prozessergebnisse statt Erfolg allein durch die Annahme eines Aufrufs; Text bleibt bei Fehlern und Teilerfolgen erhalten.
+- Lesende Statusaktion für Bot-/Importversion und aktivierte Module; keine automatisch erneut versendeten Chatnachrichten.
+- Hauptseite verbindet sich nach einem Abbruch alle fünf Sekunden erneut; stabile Verbindungen bleiben bestehen.
+- Gesamtimport und Anleitung sind Bestandteil der geprüften Windows-Pakete.
+
+## 1.5.8
+
+- Gemessene Übertragungs-FPS direkt an OBS-Szenenvorschauen, mit Deutsch/Englisch/Spanisch.
+- Stillstand zeigt0FPS, Wiederaufnahme startet die Messung neu; transparente Spiel-/OBS-Ausgaben bleiben ohne FPS-Einblendung.
+
+## 1.5.7
+
+- Grundeinstellungen: sichere Konfigurationssicherung/-wiederherstellung, Medienpfadanzeige und vorgemerkter Ordnerwechsel ohne Medienverschiebung.
+- Overlay-Startmodus und optionale Verzögerung beim Windows-Autostart; bestehende Streamer.bot-Wiederverbindung bleibt erhalten.
+- Masterlautstärke und Nur-Ton-stumm für eigene Medien sowie Vorgaben für neue Videos/Bilder; bestehende Inhalte behalten ihre Werte.
+- Info/Support mit Version, Pfaden, Verbindungsstatus, Logordner und manueller Updatesuche.
+- Separates OBS-Plugin für Windows x64/OBS33.0.3 mit überprüftem Build und neutralem ZIP samt Quellcode/Lizenz.
+
+## 1.5.6
+
+- Einrichtungsassistent mit Administratorrechten und optionalem Autostart bei der Windows-Anmeldung. Persönliche Dateien bleiben erhalten, Kopierfehler werden zurückgerollt.
+- Veraltete Autostart-Aufgaben mit fehlender FreakShow.exe werden für denselben Benutzer repariert. Deaktivierte Aufgaben und andere vorhandene Installationen bleiben erhalten.
+- Beim Autostart gilt die aktuelle Medienkonfiguration. Ordnerpfade mit abschließendem Backslash werden korrekt an Windows übergeben.
+- Update-Abfragen und Downloads erhalten wirksame Zeitgrenzen auch bei hängenden asynchronen Verbindungen.
+- Bilder behalten ihre lokalen/OBS-Ausgabe-Einstellungen. Die Schalter speichern wieder ohne JavaScript-Fehler.
+- Schneller Video-Wechsel verliert keine noch ausstehenden Änderungen mehr.
+- Die Ebenenreihenfolge erfasst jetzt den tatsächlichen Notizen-Container.
+- Bildergruppen mit identisch bereinigten Ordnernamen werden beim Umbenennen erhalten. Das Zusammenführen löscht keine unbehandelten Unterordner mehr.
+- Das Löschen eines Videos entfernt nur seine benannten Dateien. Ein gemeinsam genutzter Medienordner wird erhalten.
+- Fehlgeschlagene Videolöschungen behalten Eintrag und Auswahl. Stapellöschungen entfernen nur bestätigte Erfolge.
+- Eine hängende Bridge-Antwort kann den Programmstart nicht mehr unbegrenzt blockieren.
+- Eine hängende OBS-Pipe blockiert die HTTP-Steuerung nicht mehr. Die Lesezeit wird wirksam begrenzt.
+- Effektdateien werden nur innerhalb von Content synchronisiert. Der Packager übernimmt ausschließlich die beiden neutralen HTML-Hilfsdateien.
+- Die bisherigen Audio-, Streamer.bot-Wiederverbindungs- und OBS-Anbindungen sind enthalten.
+
 ## 1.5.3
 
 ### Neu

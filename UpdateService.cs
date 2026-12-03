@@ -5,7 +5,9 @@ using System.Globalization;
 using System.IO;
 using System.Net;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 
@@ -40,7 +42,12 @@ internal static class UpdateService
     private const string DefaultManifestUrl = "https://raw.githubusercontent.com/kappiderfreak/FreakShow/main/update-manifest.json";
     private static readonly Regex Sha256Pattern = new Regex("^[0-9a-fA-F]{64}$", RegexOptions.CultureInvariant);
 
-    public static async Task<UpdateManifest> CheckAsync()
+    public static Task<UpdateManifest> CheckAsync()
+    {
+        return CheckAsync(15000);
+    }
+
+    internal static async Task<UpdateManifest> CheckAsync(int timeoutMilliseconds)
     {
         ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
         string overrideUrl = Environment.GetEnvironmentVariable("FREAKSHOW_UPDATE_MANIFEST_URL");
@@ -57,7 +64,9 @@ internal static class UpdateService
         {
             using (TimeoutWebClient client = new TimeoutWebClient())
             {
-                json = await client.DownloadStringTaskAsync(uncachedUri);
+                Task<string> download = client.DownloadStringTaskAsync(uncachedUri);
+                await AwaitDownloadAsync(download, client, timeoutMilliseconds);
+                json = await download;
             }
         }
         catch (WebException ex)
@@ -78,7 +87,12 @@ internal static class UpdateService
         return remote > current ? manifest : null;
     }
 
-    public static async Task<string> DownloadPackageAsync(UpdateManifest manifest, string baseDir)
+    public static Task<string> DownloadPackageAsync(UpdateManifest manifest, string baseDir)
+    {
+        return DownloadPackageAsync(manifest, baseDir, 5 * 60 * 1000);
+    }
+
+    internal static async Task<string> DownloadPackageAsync(UpdateManifest manifest, string baseDir, int timeoutMilliseconds)
     {
         ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
         if (manifest == null) throw new ArgumentNullException("manifest");
@@ -96,9 +110,18 @@ internal static class UpdateService
             return finalPath;
         TryDeleteFile(finalPath);
 
-        using (TimeoutWebClient client = new TimeoutWebClient())
+        try
         {
-            await client.DownloadFileTaskAsync(new Uri(manifest.packageUrl, UriKind.Absolute), downloadPath);
+            using (TimeoutWebClient client = new TimeoutWebClient())
+            {
+                Task download = client.DownloadFileTaskAsync(new Uri(manifest.packageUrl, UriKind.Absolute), downloadPath);
+                await AwaitDownloadAsync(download, client, timeoutMilliseconds);
+            }
+        }
+        catch
+        {
+            TryDeleteFile(downloadPath);
+            throw;
         }
 
         string actual = CalculateSha256(downloadPath);
@@ -110,6 +133,25 @@ internal static class UpdateService
 
         File.Move(downloadPath, finalPath);
         return finalPath;
+    }
+
+    private static async Task AwaitDownloadAsync(Task download, WebClient client, int timeoutMilliseconds)
+    {
+        // WebRequest.Timeout does not bound WebClient's asynchronous operations.
+        using (CancellationTokenSource deadline = new CancellationTokenSource())
+        {
+            Task timeout = Task.Delay(timeoutMilliseconds, deadline.Token);
+            if (await Task.WhenAny(download, timeout).ConfigureAwait(false) != download && !download.IsCompleted)
+            {
+                client.CancelAsync();
+                // Observe cancellation and let WebClient release the download file
+                // before callers discard the partial package.
+                try { await download.ConfigureAwait(false); } catch { }
+                throw new TimeoutException("Der Update-Server hat nicht rechtzeitig geantwortet.");
+            }
+            deadline.Cancel();
+            await download.ConfigureAwait(false);
+        }
     }
 
     public static void LaunchUpdater(string packagePath, UpdateManifest manifest, string baseDir)
@@ -248,7 +290,22 @@ internal static class UpdateService
 
     private static string Quote(string value)
     {
-        return "\"" + (value ?? "").Replace("\"", "\\\"") + "\"";
+        StringBuilder quoted = new StringBuilder("\"");
+        int backslashes = 0;
+        foreach (char character in value ?? "")
+        {
+            if (character == '\\')
+            {
+                backslashes++;
+                continue;
+            }
+            quoted.Append('\\', character == '"' ? backslashes * 2 + 1 : backslashes);
+            quoted.Append(character);
+            backslashes = 0;
+        }
+        quoted.Append('\\', backslashes * 2);
+        quoted.Append('"');
+        return quoted.ToString();
     }
 
     private static void TryDeleteFile(string path)

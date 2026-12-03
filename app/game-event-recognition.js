@@ -101,13 +101,13 @@
       '.game-event-recognition-region input{min-width:0;width:100%;box-sizing:border-box}',
       '.game-event-recognition-range{display:grid;grid-template-columns:minmax(0,1fr) 58px;align-items:center;gap:7px}',
       '.game-event-recognition-toggle{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:36px;padding:0 7px;border:1px solid var(--t-list-border,rgba(255,255,255,.14));border-radius:7px;color:var(--t-text,#e8eef8)}',
-      '.game-event-recognition-actions{display:flex;justify-content:flex-end;align-items:center;gap:10px;width:100%;flex-wrap:wrap}',
+      '.game-event-recognition-actions{display:flex;margin-top:auto;justify-content:flex-end;align-items:center;gap:10px;width:100%;flex-wrap:wrap}',
       '.game-event-type-recognition{transition:border-color .16s ease,color .16s ease,background-color .16s ease}',
       '.game-event-type-recognition.recognition-status-idle{border-color:#e0655a!important;color:#ff8a80!important;background:rgba(224,101,90,.12)!important}',
       '.game-event-type-recognition.recognition-status-ready{border-color:#d7963b!important;color:#f0b85f!important;background:rgba(215,150,59,.12)!important}',
       '.game-event-type-recognition.recognition-status-detected{border-color:#38d477!important;color:#77efaa!important;background:rgba(56,212,119,.12)!important}',
       '.game-event-recognition-help{font-size:10px;line-height:1.35;color:var(--t-muted,#8ea0b8)}',
-      '@media(max-width:1360px){.game-event-recognition-layout{grid-template-columns:minmax(0,1fr)}.game-event-recognition-settings{grid-template-columns:repeat(2,minmax(0,1fr))}.game-event-recognition-toggle,.game-event-recognition-help{grid-column:1/-1}}',
+      '@media(max-width:2100px){.game-event-recognition-layout{grid-template-columns:minmax(0,1fr)}.game-event-recognition-settings{grid-template-columns:repeat(2,minmax(0,1fr))}.game-event-recognition-toggle,.game-event-recognition-help{grid-column:1/-1}}',
       '@media(max-width:720px){.game-event-recognition-settings{grid-template-columns:minmax(0,1fr)}}'
     ].join('');
     document.head.appendChild(style);

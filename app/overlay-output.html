@@ -5,6 +5,7 @@
   <meta name="referrer" content="no-referrer">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <title>FreakShow</title>
+  <script src="/app/media-master-audio.js?v=20261202-settings1"></script>
   <style>
     html,
     body {
@@ -53,6 +54,24 @@
 
       var lastSoundToken = null;
       var audioContext = null;
+      var masterSoundGain = null;
+
+      function updateMasterSoundGain() {
+        if (!masterSoundGain) return;
+        var audio = window.FreakShowMasterAudio ? window.FreakShowMasterAudio.getSettings() : { volume: 100, muted: false };
+        masterSoundGain.gain.setValueAtTime(audio.muted ? 0 : audio.volume / 100, audioContext.currentTime);
+      }
+
+      function soundDestination() {
+        if (!masterSoundGain) {
+          masterSoundGain = audioContext.createGain();
+          masterSoundGain.connect(audioContext.destination);
+          updateMasterSoundGain();
+        }
+        return masterSoundGain;
+      }
+
+      window.addEventListener('freakshow-master-audio-change', updateMasterSoundGain);
 
       // ===== Massstab der Ausgabe =====
       // Der Renderer arbeitet in der eingestellten Monitoraufloesung. Ist die
@@ -182,7 +201,7 @@
             second.frequency.setValueAtTime(783.99, now + 0.13);
             first.connect(gain);
             second.connect(gain);
-            gain.connect(audioContext.destination);
+            gain.connect(soundDestination());
             first.start(now);
             first.stop(now + 0.24);
             second.start(now + 0.13);

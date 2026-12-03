@@ -1,0 +1,40 @@
+const qaModules=process.env.WEB_QUALITY_MODULES||require('node:path').join(require('node:os').homedir(),'.codex/tools/web-quality/node_modules');
+/* Real main-page paint/hit tests; every request and all media use synthetic fixtures. */
+const assert=require('node:assert/strict'),fs=require('node:fs');
+const {chromium}=require(require.resolve('playwright-core',{paths:[qaModules]}));
+const origin='http://freakshow.test',out=process.env.FREAKSHOW_QA_OUT,before=process.argv.includes('--before');
+(async()=>{const browser=await chromium.launch({executablePath:'C:/Program Files/Google/Chrome/Application/chrome.exe',headless:true}),context=await browser.newContext({viewport:{width:1200,height:1100},hasTouch:true}),page=await context.newPage(),checks=[],errors=[],measurements=[];page.setDefaultTimeout(7000);page.on('pageerror',e=>errors.push(e.message));
+let state={'kappi.ui.theme':'lila','kappi.ui.lang':'de','kappi.ui.endgame.cheatPresets':'[]','kappi.overlay.links.groups':'["QA"]','kappi.overlay.links.itemGroups':'{"a":"QA","b":"QA"}'};
+const images=[{id:'i',name:'Testbild',path:origin+'/qa.svg',enabled:true,x:0,y:0,width:95,height:90}],links=['a','b'].map(id=>({id,name:'Overlay '+id,url:origin+'/widget',persistent:true,enabled:true,profile:'none',area:{preset:'custom',x:10,y:10,width:1800,height:900}}));
+await require('./virtual-main-fixture.cjs')(context,origin);if(before&&out&&fs.existsSync(out+'/baseline.html'))await context.route(origin+'/',r=>r.fulfill({contentType:'text/html',body:fs.readFileSync(out+'/baseline.html')}));await context.routeWebSocket(/.*/,ws=>ws.close());
+await context.route('**/ui-state*',r=>{if(r.request().method()==='POST'){const body=r.request().postDataJSON();Object.assign(state,body.set||{});(body.del||[]).forEach(k=>delete state[k]);}return r.fulfill({json:state});});await context.route('**/ui-private-state*',r=>r.fulfill({json:{}}));
+await context.route('**/image-overlays*',r=>r.fulfill({json:{ok:true,images}}));await context.route('**/video-overlays*',r=>r.fulfill({json:{ok:true,items:[]}}));await context.route('**/external-links*',r=>r.fulfill({json:{ok:true,links}}));
+await context.route('**/widget',r=>r.fulfill({contentType:'text/html',body:'<p>Neutraler Test</p>'}));await context.route('**/qa.svg',r=>r.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="300" height="200"><rect width="300" height="200" fill="#69529c"/></svg>'}));
+async function open(){await page.locator('#streamer-icon').click();await page.locator('[data-settings-panel=output]').click();await page.locator('#workspace-view-settings').waitFor({state:'visible'});}
+async function close(){await page.locator('#streamer-icon').click();}
+async function proof(frame,label){
+ const measurement=await frame.evaluate((node,label)=>{
+  const menu=document.querySelector('#workspace-view-settings'),r=node.getBoundingClientRect(),m=menu.getBoundingClientRect();
+  const left=Math.max(r.left,m.left,0),right=Math.min(r.right,m.right,innerWidth),top=Math.max(r.top,m.top,0),bottom=Math.min(r.bottom,m.bottom,innerHeight),points=[];
+  if(right-left>8&&bottom-top>8)for(const fx of [.1,.5,.9])for(const fy of [.1,.5,.9]){const x=left+(right-left)*fx,y=top+(bottom-top)*fy,hit=document.elementFromPoint(x,y);points.push({x,y,inSettings:!!(hit&&hit.closest('#workspace-view-settings')),hit:hit&&hit.className});}
+  node.querySelectorAll('[data-corner],.link-card-resize-handle,input[type=range]').forEach(child=>{const b=child.getBoundingClientRect(),x=b.x+b.width/2,y=b.y+b.height/2;if(x>=m.left&&x<m.right&&y>=m.top&&y<m.bottom&&x>=0&&x<innerWidth&&y>=0&&y<innerHeight){const hit=document.elementFromPoint(x,y);points.push({x,y,inSettings:!!(hit&&hit.closest('#workspace-view-settings')),hit:hit&&hit.className,control:child.className});}});
+  return {label,points,frameZ:getComputedStyle(node).zIndex,menuZ:getComputedStyle(menu).zIndex};
+ },label);measurements.push(measurement);
+ if(out)await page.screenshot({path:out+'/'+(before?'before-':'after-')+label+'.png'});
+ if(!before){assert(measurement.points.length>0,'fixture must really overlap settings');assert(measurement.points.every(p=>p.inSettings),label+': editor draws or receives input over settings');}checks.push(label);
+}
+try{
+ await page.goto(origin);await page.locator('#btn-view-overview').click();await page.locator('.fs-overview-item[data-overview-key="image:i"]').click();const rect=page.locator('.fs-overview-rect[data-overview-key="image:i"]');await open();await proof(rect,'overview-1200');
+ if(!before){await page.locator('#workspace-view-settings input').first().focus();assert(await page.locator('#workspace-view-settings').evaluate(n=>n.contains(document.activeElement)));checks.push('settings fields receive focus');}
+ await close();await rect.focus();const start=Number(await page.locator('[data-overview-field=x]').inputValue());await rect.press('ArrowRight');assert.equal(Number(await page.locator('[data-overview-field=x]').inputValue()),start+1);checks.push('selection remains editable after settings closes');
+ for(const width of [820,390]){await page.setViewportSize({width,height:1100});await rect.scrollIntoViewIfNeeded();await open();await proof(rect,'overview-'+width);await close();}
+ await page.setViewportSize({width:1200,height:1100});await page.locator('#btn-view-links').click();await page.locator('.link-nav .video-group-head').first().click();const group=page.locator('.link-group-card .group-member').first();await group.waitFor();await open();await proof(group,'overlay-group-1200');await close();
+ // Zoom adds a monitor border with a very high local z-index and body-mounted pan controls.
+ const screen=page.locator('.link-group-card .link-card-screen');await screen.scrollIntoViewIfNeeded();const box=await screen.boundingBox();await page.mouse.move(box.x+box.width*.7,box.y+box.height*.4);await page.keyboard.down('Alt');await page.mouse.wheel(0,-400);await page.keyboard.up('Alt');await page.waitForTimeout(100);assert(await screen.evaluate(n=>n.classList.contains('kappi-monitor-zoomed')));await open();
+ if(out)await page.screenshot({path:out+'/'+(before?'before-':'after-')+'monitor-zoom.png'});
+ const pan=await page.locator('.kappi-monitor-pan-controls').evaluateAll(nodes=>nodes.map(n=>({z:Number(getComputedStyle(n).zIndex),menuZ:Number(getComputedStyle(document.querySelector('#workspace-view-settings')).zIndex)})));if(!before){assert(pan.length);assert(pan.every(p=>p.z<p.menuZ));}checks.push('zoom navigation stays below settings');await proof(page.locator('.kappi-monitor-pan-controls').first(),'zoom-controls-1200');
+ await page.evaluate(()=>window.FreakShowGroupLayout.openEditor({group:'QA',count:1,language:'de',monitor:{width:1920,height:1080},area:{x:10,y:10,width:400,height:200},onSave:function(){}}));const modal=page.locator('dialog.fs-group-layout');await modal.waitFor();assert(await modal.evaluate(n=>{const r=n.getBoundingClientRect();return !!document.elementFromPoint(r.x+r.width/2,r.y+30).closest('dialog.fs-group-layout');}));await page.keyboard.press('Escape');if(!await page.locator('#workspace-view-settings').isVisible())await open();checks.push('modal dialog remains above settings');await close();
+ await page.setViewportSize({width:3440,height:1440});await open();assert(await page.locator('#workspace-view-settings').isVisible());await close();checks.push('ultrawide settings remain usable');
+ assert.deepEqual(errors,[]);const result={ok:true,before,captureOnly:before,checks:checks.length,results:checks,measurements};if(out)fs.writeFileSync(out+'/'+(before?'before':'after')+'-result.json',JSON.stringify(result,null,2));console.log(JSON.stringify({ok:true,before,checks:checks.length,results:checks}));
+}catch(error){if(out){await page.screenshot({path:out+'/'+(before?'before':'after')+'-failure.png'});fs.writeFileSync(out+'/'+(before?'before':'after')+'-measurements.json',JSON.stringify(measurements,null,2));}throw error;}finally{await browser.close();}
+})().catch(e=>{console.error(e);process.exitCode=1;});

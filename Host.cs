@@ -5,7 +5,6 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Net;
-using System.Net.Sockets;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -114,15 +113,18 @@ internal sealed class EmbeddedBridge : IDisposable
     private readonly string contentRoot;
     private readonly string exePath;
     private readonly string appRoot;
+    private readonly bool autostartLaunch;
     private Thread thread;
     private PowerShell shell;
+    private FreakShowObs.Connection obsConnection;
     private volatile bool disposed;
 
-    public EmbeddedBridge(string contentRoot, string exePath, string appRoot)
+    public EmbeddedBridge(string contentRoot, string exePath, string appRoot, bool autostartLaunch = false)
     {
         this.contentRoot = contentRoot;
         this.exePath = exePath;
         this.appRoot = appRoot;
+        this.autostartLaunch = autostartLaunch;
     }
 
     public void Start()
@@ -150,6 +152,8 @@ internal sealed class EmbeddedBridge : IDisposable
             PowerShell ps = PowerShell.Create();
             shell = ps;
             ps.AddScript(script, false);
+            obsConnection = new FreakShowObs.Connection(18083);
+            ps.AddParameter("ObsConnection", obsConnection);
             ps.AddParameter("Port", 18081);
             string baseDir = Path.GetDirectoryName(exePath);
             string dataConfig = Path.Combine(baseDir, "data", "config");
@@ -182,11 +186,14 @@ internal sealed class EmbeddedBridge : IDisposable
             ps.AddParameter("OutputImportCode", ResourceText("FreakShow.OutputReceiverImport"));
             ps.AddParameter("ProcessEventImportCode", ResourceText("FreakShow.ProcessEventImport"));
             ps.AddParameter("EmbeddedHost", true);
+            ps.AddParameter("AutostartLaunch", autostartLaunch);
+            ps.AddParameter("ProgramVersion", FreakShowVersion.Current);
             ps.Streams.Error.DataAdded += delegate(object sender, DataAddedEventArgs e)
             {
                 try { HostLog.Write("BRIDGE ERROR: " + ps.Streams.Error[e.Index].ToString()); } catch { }
             };
             HostLog.Write("Embedded bridge starting on 127.0.0.1:18081");
+            if (disposed) return;
             ps.Invoke();
             if (!disposed) HostLog.Write("Embedded bridge stopped unexpectedly.");
         }
@@ -194,11 +201,16 @@ internal sealed class EmbeddedBridge : IDisposable
         {
             HostLog.Write("Embedded bridge fatal error: " + ex);
         }
+        finally
+        {
+            try { if (obsConnection != null) obsConnection.Dispose(); } catch { }
+        }
     }
 
     public void Dispose()
     {
         disposed = true;
+        try { if (obsConnection != null) obsConnection.Dispose(); } catch { }
         try { if (shell != null) shell.Stop(); } catch { }
         try { if (shell != null) shell.Dispose(); } catch { }
         shell = null;
@@ -233,12 +245,12 @@ internal sealed class OverlayForm : Form
     private readonly string contentRoot;
     private readonly WebView2 web;
     private readonly System.Windows.Forms.Timer monitorTimer;
-    private readonly System.Windows.Forms.Timer sbStartupTimer;
     private readonly System.Windows.Forms.Timer updateTimer;
     // Zusätzliche transparente Fenster für gezielt geroutete Notizen und
     // Web-Overlays auf den anderen physischen Monitoren.
     private readonly Dictionary<int, OverlaySatelliteForm> satelliteForms = new Dictionary<int, OverlaySatelliteForm>();
     private bool overlayNavigationReady;
+    private bool shuttingDown;
     private NotifyIcon tray;
     private ToolStripMenuItem updateMenuItem;
     private UpdateManifest availableUpdate;
@@ -246,10 +258,6 @@ internal sealed class OverlayForm : Form
     private string notifiedUpdateVersion;
     private int lastMonitor = -999;
     private DateTime lastTopMostFailureLog = DateTime.MinValue;
-    private DateTime sbStartupWatchStarted = DateTime.MinValue;
-    private DateTime lastSbStartupReload = DateTime.MinValue;
-    private int sbStartupReloads;
-    private bool sbStatusCheckInFlight;
 
     // --- Globales Tastenkuerzel: schaltet die "Overlay-Ausgabe" systemweit um (auch im Spiel) ---
     // Die Taste kommt aus data/config/pause-hotkey.json (von der Einstellungsseite gesetzt),
@@ -281,15 +289,7 @@ internal sealed class OverlayForm : Form
 
         monitorTimer = new System.Windows.Forms.Timer();
         monitorTimer.Interval = 1500;
-        monitorTimer.Tick += delegate { ApplySelectedMonitor(); SyncHotkeyRegistration(); EnsureTopMost("timer"); };
-
-        // Zweite Absicherung fuer den Windows-Autostart: Wenn die LAN-Verbindung
-        // beim ersten WebView-Start noch nicht bereit war, wird nur die Overlay-Seite
-        // begrenzt neu geladen. Das entspricht dem erfolgreichen manuellen Neustart,
-        // ohne Bridge, Einstellungen oder die ganze EXE neu zu starten.
-        sbStartupTimer = new System.Windows.Forms.Timer();
-        sbStartupTimer.Interval = 5000;
-        sbStartupTimer.Tick += async delegate { await CheckStreamerBotStartupAsync(); };
+        monitorTimer.Tick += delegate { ApplySelectedMonitor(); SyncHotkeyRegistration(); EnsureTopMost("timer"); ProcessProgramUpdateRequest(); };
 
         // Erst nach dem normalen Programmstart pruefen. Danach reicht eine stille
         // Pruefung alle sechs Stunden; installiert wird immer erst nach Benutzerklick.
@@ -304,7 +304,7 @@ internal sealed class OverlayForm : Form
         };
 
         Load += delegate { InitializeAsync(); };
-        FormClosed += delegate { CloseSatelliteForms(); try { UnregisterHotKey(Handle, HOTKEY_ID); } catch { } try { sbStartupTimer.Stop(); } catch { } try { updateTimer.Stop(); } catch { } if (tray != null) { tray.Visible = false; tray.Dispose(); } };
+        FormClosed += delegate { shuttingDown = true; CloseSatelliteForms(); try { UnregisterHotKey(Handle, HOTKEY_ID); } catch { } try { updateTimer.Stop(); } catch { } if (tray != null) { tray.Visible = false; tray.Dispose(); } };
         CreateTray();
     }
 
@@ -403,14 +403,12 @@ internal sealed class OverlayForm : Form
             await EnableTwitchWidgetEmbedding();
             await EnableOverlayBackgroundRemoval();
             await WaitForBridge();
-            await WaitForStreamerBotEndpoint();
+            monitorTimer.Start();
+            await WaitForStartupDelayAsync();
+            if (shuttingDown || IsDisposed || Disposing) return;
             overlayNavigationReady = true;
             NavigatePrimaryOverlay(lastMonitor < 0 ? 0 : lastMonitor);
             SyncSatelliteForms(lastMonitor < 0 ? 0 : lastMonitor);
-            sbStartupWatchStarted = DateTime.UtcNow;
-            lastSbStartupReload = DateTime.MinValue;
-            sbStartupReloads = 0;
-            sbStartupTimer.Start();
             monitorTimer.Start();
             updateTimer.Start();
             string installedVersion = UpdateService.ConsumeSuccessfulUpdate(Path.GetDirectoryName(Application.ExecutablePath));
@@ -422,6 +420,7 @@ internal sealed class OverlayForm : Form
         }
         catch (Exception ex)
         {
+            if (shuttingDown || IsDisposed || Disposing) return;
             HostLog.Write("WebView2 initialization failed: " + ex);
             MessageBox.Show("FreakShow konnte WebView2 nicht starten.\n\n" + ex.Message, "FreakShow", MessageBoxButtons.OK, MessageBoxIcon.Error);
             Close();
@@ -892,6 +891,9 @@ internal sealed class OverlayForm : Form
                 HttpWebRequest request = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:18081/health?t=" + DateTime.UtcNow.Ticks);
                 request.Timeout = 500;
                 request.ReadWriteTimeout = 500;
+                // Timeout does not cancel GetResponseAsync on .NET Framework.
+                using (CancellationTokenSource deadline = new CancellationTokenSource(500))
+                using (deadline.Token.Register(request.Abort))
                 using (HttpWebResponse response = (HttpWebResponse)await request.GetResponseAsync())
                 {
                     if ((int)response.StatusCode == 200) return;
@@ -901,127 +903,6 @@ internal sealed class OverlayForm : Form
             await System.Threading.Tasks.Task.Delay(150);
         }
         throw new InvalidOperationException("Die eingebettete Bridge konnte Port 18081 nicht bereitstellen. Läuft die alte Bridge noch?");
-    }
-
-    // Windows kann Autostart-Programme starten, bevor die Netzwerkkarte bereits
-    // eine Route zum Streamer.bot-PC besitzt. In diesem kurzen Fenster erzeugte
-    // WebSockets koennen in WebView2 haengen bleiben. Die Bridge und Einstellungen
-    // laufen sofort; nur die erste Overlay-Navigation wartet maximal 25 Sekunden.
-    private static async System.Threading.Tasks.Task WaitForStreamerBotEndpoint()
-    {
-        string host = null;
-        int port = 0;
-        try
-        {
-            string file = Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "data", "config", "websocket-config.json");
-            if (!File.Exists(file)) return;
-            string json = File.ReadAllText(file);
-            Match mh = Regex.Match(json, "\\\"host\\\"\\s*:\\s*\\\"([^\\\"]+)\\\"", RegexOptions.IgnoreCase);
-            Match mp = Regex.Match(json, "\\\"port\\\"\\s*:\\s*(\\d+)", RegexOptions.IgnoreCase);
-            if (!mh.Success || !mp.Success || !Int32.TryParse(mp.Groups[1].Value, out port) || port < 1 || port > 65535) return;
-            host = mh.Groups[1].Value.Trim();
-            if (String.IsNullOrWhiteSpace(host)) return;
-        }
-        catch (Exception ex)
-        {
-            HostLog.Write("Streamer.bot startup endpoint config could not be read: " + ex.Message);
-            return;
-        }
-
-        for (int attempt = 0; attempt < 50; attempt++)
-        {
-            if (await CanConnectTcpAsync(host, port, 450))
-            {
-                HostLog.Write("Streamer.bot endpoint reachable; starting overlay navigation.");
-                return;
-            }
-            await System.Threading.Tasks.Task.Delay(500);
-        }
-        HostLog.Write("Streamer.bot endpoint not reachable after startup wait; loading overlay with reconnect protection.");
-    }
-
-    private static async System.Threading.Tasks.Task<bool> CanConnectTcpAsync(string host, int port, int timeoutMs)
-    {
-        using (TcpClient client = new TcpClient())
-        {
-            try
-            {
-                System.Threading.Tasks.Task connect = client.ConnectAsync(host, port);
-                System.Threading.Tasks.Task finished = await System.Threading.Tasks.Task.WhenAny(connect, System.Threading.Tasks.Task.Delay(timeoutMs));
-                if (finished != connect)
-                {
-                    try { client.Close(); } catch { }
-                    System.Threading.Tasks.Task observeFailure = connect.ContinueWith(
-                        delegate(System.Threading.Tasks.Task t) { var ignored = t.Exception; },
-                        System.Threading.Tasks.TaskContinuationOptions.OnlyOnFaulted);
-                    return false;
-                }
-                await connect;
-                return client.Connected;
-            }
-            catch { return false; }
-        }
-    }
-
-    private async System.Threading.Tasks.Task CheckStreamerBotStartupAsync()
-    {
-        if (sbStatusCheckInFlight || sbStartupWatchStarted == DateTime.MinValue || web.CoreWebView2 == null) return;
-        sbStatusCheckInFlight = true;
-        try
-        {
-            if (await ReadHostStreamerBotStatusAsync())
-            {
-                sbStartupTimer.Stop();
-                HostLog.Write("Streamer.bot startup connection confirmed.");
-                return;
-            }
-
-            double elapsed = (DateTime.UtcNow - sbStartupWatchStarted).TotalSeconds;
-            int[] reloadAtSeconds = new int[] { 20, 50, 90 };
-            if (sbStartupReloads < reloadAtSeconds.Length &&
-                elapsed >= reloadAtSeconds[sbStartupReloads] &&
-                (lastSbStartupReload == DateTime.MinValue || (DateTime.UtcNow - lastSbStartupReload).TotalSeconds >= 15))
-            {
-                sbStartupReloads++;
-                lastSbStartupReload = DateTime.UtcNow;
-                HostLog.Write("Streamer.bot still disconnected during startup; reloading overlay page (attempt " + sbStartupReloads + "/3).");
-                try { web.Reload(); } catch (Exception ex) { HostLog.Write("Startup overlay reload failed: " + ex.Message); }
-            }
-
-            if (elapsed >= 180 && sbStartupReloads >= reloadAtSeconds.Length)
-            {
-                sbStartupTimer.Stop();
-                HostLog.Write("Streamer.bot startup watch ended after 3 overlay reloads; normal client reconnect remains active.");
-            }
-        }
-        catch (Exception ex)
-        {
-            HostLog.Write("Streamer.bot startup status check failed: " + ex.Message);
-        }
-        finally
-        {
-            sbStatusCheckInFlight = false;
-        }
-    }
-
-    private static async System.Threading.Tasks.Task<bool> ReadHostStreamerBotStatusAsync()
-    {
-        try
-        {
-            HttpWebRequest request = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:18081/host-status?t=" + DateTime.UtcNow.Ticks);
-            request.Timeout = 1000;
-            request.ReadWriteTimeout = 1000;
-            request.KeepAlive = false;
-            request.Proxy = null;
-            using (HttpWebResponse response = (HttpWebResponse)await request.GetResponseAsync())
-            using (StreamReader reader = new StreamReader(response.GetResponseStream(), Encoding.UTF8))
-            {
-                string json = await reader.ReadToEndAsync();
-                return Regex.IsMatch(json, "\\\"overlayRunning\\\"\\s*:\\s*true", RegexOptions.IgnoreCase) &&
-                       Regex.IsMatch(json, "\\\"sbConnected\\\"\\s*:\\s*true", RegexOptions.IgnoreCase);
-            }
-        }
-        catch { return false; }
     }
 
     private int ReadMonitorIndex()
@@ -1187,7 +1068,8 @@ internal sealed class OverlayForm : Form
             string file = Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "data", "state", "overlay-output.json");
             bool enabled = true;   // Standard: Ausgabe an (wie in der Bridge)
             try { if (File.Exists(file)) enabled = !Regex.IsMatch(File.ReadAllText(file), "\\\"enabled\\\"\\s*:\\s*false", RegexOptions.IgnoreCase); } catch { }
-            bool next = !enabled;
+            bool next = Program.NextOutputToggleTarget(enabled);
+            Program.CancelStartupDelay();
             string dir = Path.GetDirectoryName(file);
             if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
             File.WriteAllText(file, "{\"enabled\":" + (next ? "true" : "false") + "}");
@@ -1200,6 +1082,43 @@ internal sealed class OverlayForm : Form
     {
         try { Process.Start("http://127.0.0.1:18081/"); }
         catch (Exception ex) { HostLog.Write("Could not open settings: " + ex.Message); }
+    }
+
+    private async void ProcessProgramUpdateRequest()
+    {
+        string request = Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "data", "state", "program-update-request.json");
+        try
+        {
+            if (!File.Exists(request)) return;
+            DateTime createdAt = File.GetLastWriteTimeUtc(request);
+            File.Delete(request);
+            if ((DateTime.UtcNow - createdAt).TotalSeconds > 30) return;
+            await CheckForUpdatesAsync(true);
+        }
+        catch (Exception ex) { HostLog.Write("Program update request failed: " + ex.Message); }
+    }
+
+    private System.Threading.Tasks.Task WaitForStartupDelayAsync()
+    {
+        int remaining = Program.StartupDelayRemainingMilliseconds;
+        if (remaining <= 0) return System.Threading.Tasks.Task.FromResult(0);
+        var completion = new System.Threading.Tasks.TaskCompletionSource<bool>();
+        var startupTimer = new System.Windows.Forms.Timer();
+        string outputPath = Path.Combine(Path.GetDirectoryName(Application.ExecutablePath), "data", "state", "overlay-output.json");
+        DateTime initialWrite = File.Exists(outputPath) ? File.GetLastWriteTimeUtc(outputPath) : DateTime.MinValue;
+        startupTimer.Interval = Math.Min(100, Math.Max(1, remaining));
+        FormClosedEventHandler closed = null;
+        Action finish = delegate { startupTimer.Stop(); startupTimer.Dispose(); FormClosed -= closed; completion.TrySetResult(true); };
+        startupTimer.Tick += delegate
+        {
+            DateTime currentWrite = File.Exists(outputPath) ? File.GetLastWriteTimeUtc(outputPath) : DateTime.MinValue;
+            if (currentWrite != initialWrite) Program.CancelStartupDelay();
+            if (Program.StartupDelayRemainingMilliseconds <= 0) finish();
+        };
+        closed = delegate { shuttingDown = true; finish(); };
+        FormClosed += closed;
+        startupTimer.Start();
+        return completion.Task;
     }
 
     private async System.Threading.Tasks.Task CheckForUpdatesAsync(bool manual)
@@ -1318,6 +1237,7 @@ internal sealed class OverlayForm : Form
         tray.DoubleClick += delegate { OpenSettings(); };
         tray.Visible = true;
     }
+
 }
 
 // Schlankes, click-through Ausgabefenster für einen weiteren physischen Monitor.
@@ -1461,6 +1381,10 @@ internal static class Program
     private const string HtmlOverlayLinkTemplateResource = "FreakShow.HtmlOverlays.LinkTemplate";
     private static Mutex mutex;
     private static EmbeddedBridge bridge;
+    private static DateTime startupDelayUntil = DateTime.MinValue;
+    internal static int StartupDelayRemainingMilliseconds { get { return (int)Math.Max(0, Math.Min(300000, (startupDelayUntil - DateTime.UtcNow).TotalMilliseconds)); } }
+    internal static bool NextOutputToggleTarget(bool rememberedEnabled) { return StartupDelayRemainingMilliseconds > 0 || !rememberedEnabled; }
+    internal static void CancelStartupDelay() { startupDelayUntil = DateTime.MinValue; }
 
     [STAThread]
     private static void Main(string[] args)
@@ -1487,6 +1411,8 @@ internal static class Program
         AppDomain.CurrentDomain.UnhandledException += delegate(object sender, UnhandledExceptionEventArgs e) { HostLog.Write("FATAL: " + e.ExceptionObject); };
 
         string contentRoot = ResolveContentRoot(args, baseDir);
+        bool autostartLaunch = Array.Exists(args, delegate(string arg) { return String.Equals(arg, "--autostart", StringComparison.OrdinalIgnoreCase); });
+        startupDelayUntil = DateTime.UtcNow.AddSeconds(autostartLaunch ? ReadStartupDelaySeconds(baseDir) : 0);
         if (String.IsNullOrEmpty(contentRoot))
         {
             MessageBox.Show("Kein gültiger Content-Ordner gefunden.\nBitte FreakShow.config.json prüfen.", "FreakShow", MessageBoxButtons.OK, MessageBoxIcon.Error);
@@ -1514,7 +1440,7 @@ internal static class Program
         }
 
         HostLog.Write("Host starting. ContentRoot=" + contentRoot);
-        bridge = new EmbeddedBridge(contentRoot, Application.ExecutablePath, appDir);
+        bridge = new EmbeddedBridge(contentRoot, Application.ExecutablePath, appDir, autostartLaunch);
         bridge.Start();
         try { Application.Run(new OverlayForm(contentRoot)); }
         finally
@@ -1526,12 +1452,34 @@ internal static class Program
         }
     }
 
+    private static int ReadStartupDelaySeconds(string baseDir)
+    {
+        try
+        {
+            string path = Path.Combine(baseDir, "data", "config", "program-settings.json");
+            if (!File.Exists(path)) return 0;
+            var json = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(File.ReadAllText(path));
+            object startupValue, delayValue;
+            if (json == null || !json.TryGetValue("startup", out startupValue)) return 0;
+            var startup = startupValue as Dictionary<string, object>;
+            if (startup == null || !startup.TryGetValue("delaySeconds", out delayValue) || !(delayValue is int)) return 0;
+            return Math.Max(0, Math.Min(300, (int)delayValue));
+        }
+        catch { return 0; }
+    }
+
     private static string ResolveContentRoot(string[] args, string baseDir)
     {
+        bool autostart = Array.Exists(args, delegate(string arg) { return String.Equals(arg, "--autostart", StringComparison.OrdinalIgnoreCase); });
+        string fallback = null;
         for (int i = 0; i < args.Length - 1; i++)
         {
-            if (String.Equals(args[i], "--content-root", StringComparison.OrdinalIgnoreCase)) return Normalize(args[i + 1], baseDir);
+            if (String.Equals(args[i], "--content-root", StringComparison.OrdinalIgnoreCase)) { fallback = args[i + 1]; break; }
         }
+        // A scheduled task keeps the last folder only as a fallback. New settings win at logon.
+        if (!autostart && fallback != null) return Normalize(fallback, baseDir);
+        string selectedRoot = ReadSelectedContentRoot(baseDir);
+        if (!String.IsNullOrEmpty(selectedRoot)) return selectedRoot;
         string env = Environment.GetEnvironmentVariable("FREAKSHOW_CONTENT_ROOT");
         if (!String.IsNullOrWhiteSpace(env)) return Normalize(env, baseDir);
         string config = Path.Combine(baseDir, "FreakShow.config.json");
@@ -1548,7 +1496,44 @@ internal static class Program
             }
         }
         catch (Exception ex) { HostLog.Write("Config read failed: " + ex.Message); }
-        return Normalize(Path.Combine(baseDir, "Content"), baseDir);
+        return Normalize(fallback ?? Path.Combine(baseDir, "Content"), baseDir);
+    }
+
+    private static string ReadSelectedContentRoot(string baseDir)
+    {
+        try
+        {
+            string path = Path.Combine(baseDir, "data", "config", "content-root.json");
+            if (!File.Exists(path)) return null;
+            var json = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(File.ReadAllText(path));
+            object value;
+            if (json == null || !json.TryGetValue("path", out value) || !(value is string)) throw new IOException("Saved media folder setting is invalid.");
+            string selected = (string)value;
+            if (!Regex.IsMatch(selected, @"^[A-Za-z]:[\\/]")) return null;
+            string full = Path.GetFullPath(selected);
+            if (String.Equals(full.TrimEnd('\\', '/'), Path.GetPathRoot(full).TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase)) return null;
+            foreach (string name in new string[] { "data", "Logs", "Updates", "WebView2UserData" })
+            {
+                string privateRoot = Path.GetFullPath(Path.Combine(baseDir, name)).TrimEnd('\\', '/');
+                string candidate = full.TrimEnd('\\', '/');
+                if (String.Equals(candidate, privateRoot, StringComparison.OrdinalIgnoreCase) ||
+                    candidate.StartsWith(privateRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) ||
+                    privateRoot.StartsWith(candidate + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) return null;
+            }
+            if (!Directory.Exists(full)) throw new IOException("Saved media folder is unavailable: " + full + ". Reconnect its drive or restore the folder.");
+            string trustedRoot = Path.GetFullPath(baseDir).TrimEnd('\\', '/');
+            bool withinInstallation = full.StartsWith(trustedRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+            DirectoryInfo probe = new DirectoryInfo(full);
+            while (probe != null)
+            {
+                if (withinInstallation && String.Equals(probe.FullName.TrimEnd('\\', '/'), trustedRoot, StringComparison.OrdinalIgnoreCase)) break;
+                if ((probe.Attributes & FileAttributes.ReparsePoint) != 0) throw new IOException("Selected content folder is redirected.");
+                probe = probe.Parent;
+            }
+            if (new DriveInfo(Path.GetPathRoot(full)).DriveType != DriveType.Fixed) return null;
+            return full;
+        }
+        catch (Exception ex) { HostLog.Write("Saved media folder cannot be used; falling back to the configured/default Content folder. " + ex.Message); return null; }
     }
 
     private static void EnsureHtmlOverlayFolder(string contentRoot)

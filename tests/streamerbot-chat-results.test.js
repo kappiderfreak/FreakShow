@@ -1,0 +1,18 @@
+'use strict';
+const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
+const html=fs.readFileSync(path.join(__dirname,'../app/websocket-diagnose.html'),'utf8');
+const start=html.indexOf('function handleBotChatResult('),end=html.indexOf('function handleChatSendResponse(',start);
+assert(start>=0&&end>start,'Result callback must exist');
+const source=html.slice(start,end);let cleared=[],busy=[],statuses=[];
+const handler=new Function('setChatSendBusy','setChatSendStatus','clearSentChatMessage','gameControlText','chatPlatformLabel',source+';return handleBotChatResult;')(v=>busy.push(v),(s,c)=>statuses.push({s,c}),v=>cleared.push(v),de=>de,p=>p);
+handler('Keep on failure','youtube',{ok:false,code:'result',data:{result:'partial',youtube:{attempted:2,accepted:1,failed:1}},error:'One failed'});
+assert.equal(cleared.length,0);assert.match(statuses.at(-1).s,/teilweise/i);
+handler('Keep on timeout','youtube',{ok:false,code:'timeout'});assert.equal(cleared.length,0);assert.match(statuses.at(-1).s,/Bestätigung/);
+handler('Keep on disconnect','kick',{ok:false,code:'disconnected'});assert.equal(cleared.length,0);
+handler('Accepted call','youtube',{ok:true,code:'result',data:{result:'accepted',platforms:{youtube:true}}});assert.deepEqual(cleared,['Accepted call']);assert.match(statuses.at(-1).s,/angenommen/);
+handler('Wrong platform','kick',{ok:true,code:'result',data:{result:'accepted',platforms:{youtube:true}}});assert.equal(cleared.length,1);
+handler('Do not clear dry run','youtube',{ok:true,code:'result',data:{result:'dry-run',platforms:{youtube:true}}});assert.equal(cleared.length,1);
+assert(busy.every(v=>v===false));console.log('streamerbot-chat-results: 6 OK');
+const sendStart=html.indexOf('function sendChatMessage()'),sendEnd=html.indexOf('function initChatPlatform()',sendStart);
+const busySend=new Function('byId',html.slice(sendStart,sendEnd)+';return sendChatMessage;')(id=>{if(id==='chat-send-btn')return {disabled:true};throw new Error('Pending send must return before accessing fields');});
+busySend();console.log('streamerbot-chat-busy: Enter cannot send duplicates OK');

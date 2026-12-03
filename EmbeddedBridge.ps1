@@ -1,4 +1,4 @@
-param(
+﻿param(
   [int]$Port = 18081,
   [string]$SettingsPath = (Join-Path $PSScriptRoot 'data\config\emote-rain-settings.json'),
   [string]$PositionPreviewPath = (Join-Path $PSScriptRoot 'data\state\overlay-position-preview.json'),
@@ -28,10 +28,296 @@ param(
   [string]$ChatImportCode = '',
   [string]$OutputImportCode = '',
   [string]$ProcessEventImportCode = '',
-  [switch]$EmbeddedHost
+  [switch]$EmbeddedHost,
+  [switch]$AutostartLaunch,
+  [string]$ProgramVersion = '',
+  [object]$ObsConnection
 )
 
 $ErrorActionPreference = 'Stop'
+
+# Program preferences contain only public, portable values. Kept in this resource
+# so the compiled host and standalone bridge use exactly the same implementation.
+function Get-ProgramSettingsPath { return (Join-Path (Split-Path -Parent $UiStatePath) 'program-settings.json') }
+function Assert-ProgramObject {
+  param($Value,[string[]]$Keys)
+  if ($null -eq $Value) { return }
+  if ($Value -isnot [System.Collections.IDictionary] -and $Value -isnot [pscustomobject]) { throw 'JSON object required' }
+  $names=if ($Value -is [System.Collections.IDictionary]) { @($Value.Keys) } else { @($Value.PSObject.Properties.Name) }
+  foreach($name in $names) { if($null -eq $name){continue};if($Keys -notcontains [string]$name) { throw ('Unsupported property: '+$name) } }
+}
+function ConvertTo-ProgramNumber {
+  param($Value,[double]$Default,[double]$Min,[double]$Max)
+  if ($null -eq $Value) { return $Default }
+  if ($Value -is [bool] -or $Value -is [string]) { throw 'Number required' }
+  $number=[double]$Value
+  if ([double]::IsNaN($number) -or [double]::IsInfinity($number) -or $number -lt $Min -or $number -gt $Max) { throw 'Number outside allowed range' }
+  return $number
+}
+function ConvertTo-ProgramBoolean {
+  param($Value,[bool]$Default=$true)
+  if ($null -eq $Value) { return $Default }
+  if ($Value -isnot [bool]) { throw 'Boolean required' }
+  return $Value
+}
+function Normalize-ProgramSettings {
+  param($Value)
+  Assert-ProgramObject $Value @('startup','audio','defaults')
+  Assert-ProgramObject $Value.startup @('outputMode','delaySeconds')
+  Assert-ProgramObject $Value.audio @('volume','muted')
+  Assert-ProgramObject $Value.defaults @('video','image')
+  $mode=if ($null -ne $Value.startup.outputMode) { [string]$Value.startup.outputMode } else { 'last' }
+  if (@('last','on','off') -notcontains $mode) { throw 'Unknown output mode' }
+  $delay=ConvertTo-ProgramNumber $Value.startup.delaySeconds 0 0 300
+  if($delay -ne [Math]::Floor($delay)) { throw 'Delay must be whole seconds' }
+  $defaults=[ordered]@{}
+  foreach($kind in @('video','image')) {
+    $item=$Value.defaults.$kind
+    $keys=@('duration','width','height','showOnLocal','showOnObs');if($kind -eq 'video'){$keys+='volume'}
+    Assert-ProgramObject $item $keys
+    $durationDefault=if($kind -eq 'image'){0}else{5}
+    $normalized=[ordered]@{ duration=(ConvertTo-ProgramNumber $item.duration $durationDefault 0 86400); width=(ConvertTo-ProgramNumber $item.width 0 0 20000); height=(ConvertTo-ProgramNumber $item.height 0 0 20000); showOnLocal=(ConvertTo-ProgramBoolean $item.showOnLocal); showOnObs=(ConvertTo-ProgramBoolean $item.showOnObs) }
+    if($kind -eq 'video'){$normalized.volume=ConvertTo-ProgramNumber $item.volume 100 0 100}
+    $defaults[$kind]=$normalized
+  }
+  return [ordered]@{ startup=[ordered]@{outputMode=$mode;delaySeconds=[int]$delay}; audio=[ordered]@{volume=(ConvertTo-ProgramNumber $Value.audio.volume 100 0 100);muted=(ConvertTo-ProgramBoolean $Value.audio.muted $false)}; defaults=$defaults }
+}
+function Read-ProgramSettings {
+  try { if([IO.File]::Exists((Get-ProgramSettingsPath))) { return (Normalize-ProgramSettings ([IO.File]::ReadAllText((Get-ProgramSettingsPath)) | ConvertFrom-Json -ErrorAction Stop)) } } catch {}
+  return (Normalize-ProgramSettings $null)
+}
+function Get-ProgramInstallationRoot {
+  $exe=Get-Variable -Name OverlayExePath -ValueOnly -ErrorAction SilentlyContinue
+  if($exe){return [IO.Path]::GetFullPath((Split-Path -Parent $exe)).TrimEnd('\','/')}
+  # Standalone/test fallback uses the fixed data/config location, never a request value.
+  return [IO.Path]::GetFullPath((Join-Path (Split-Path -Parent $UiStatePath) '../..')).TrimEnd('\','/')
+}
+function Assert-ProgramWritePath {
+  param([string]$Path)
+  $trusted=Get-ProgramInstallationRoot
+  $full=[IO.Path]::GetFullPath($Path)
+  $prefix=$trusted+[IO.Path]::DirectorySeparatorChar
+  if(-not $full.StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase)){throw 'Configuration path is outside the installation'}
+  $probe=[IO.DirectoryInfo](Split-Path -Parent $full)
+  while($null -ne $probe -and -not [string]::Equals($probe.FullName.TrimEnd('\','/'),$trusted,[StringComparison]::OrdinalIgnoreCase)) {
+    if($probe.Exists -and ($probe.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0){throw 'Redirected configuration path is unsupported'}
+    $probe=$probe.Parent
+  }
+  if($null -eq $probe){throw 'Configuration path is outside the installation'}
+  if([IO.File]::Exists($full) -and (([IO.File]::GetAttributes($full) -band [IO.FileAttributes]::ReparsePoint) -ne 0)){throw 'Redirected configuration file is unsupported'}
+}
+function Assert-ProgramMediaDirectory {
+  param([string]$Path)
+  $trusted=Get-ProgramInstallationRoot
+  $within=$Path.StartsWith($trusted+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)
+  $probe=[IO.DirectoryInfo]$Path
+  while($null -ne $probe){
+    if($within -and [string]::Equals($probe.FullName.TrimEnd('\','/'),$trusted,[StringComparison]::OrdinalIgnoreCase)){break}
+    if(($probe.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0){throw 'Linked media folders outside the trusted installation are unsupported'}
+    $probe=$probe.Parent
+  }
+}
+function Write-ProgramFilesTransaction {
+  param([System.Collections.IDictionary]$Files)
+  $staged=@();$committed=@();$rollbackFailed=$false
+  try {
+    foreach($path in $Files.Keys) {
+      Assert-ProgramWritePath $path
+      [void][IO.Directory]::CreateDirectory((Split-Path -Parent $path))
+      $temp=$path+'.'+[guid]::NewGuid().ToString('N')+'.tmp'
+      $entry=@{path=[string]$path;temp=$temp;existed=[IO.File]::Exists($path);old=$null}
+      if($entry.existed){$entry.old=[IO.File]::ReadAllBytes($path)}
+      $staged+=,$entry
+      [IO.File]::WriteAllText($temp,[string]$Files[$path],[Text.UTF8Encoding]::new($false))
+    }
+    foreach($entry in $staged) {
+      if([IO.File]::Exists($entry.path)){[IO.File]::Replace($entry.temp,$entry.path,($entry.temp+'.bak'))}else{[IO.File]::Move($entry.temp,$entry.path)}
+      $committed+=,$entry
+    }
+  } catch {
+    $failure=$_
+    $rollbackErrors=@()
+    for($i=$committed.Count-1;$i -ge 0;$i--) {
+      $entry=$committed[$i]
+      try { if(-not $entry.existed){[IO.File]::Delete($entry.path)}else{[IO.File]::WriteAllBytes($entry.temp,$entry.old);[IO.File]::Replace($entry.temp,$entry.path,($entry.temp+'.rollback'))} } catch { $rollbackErrors+=$entry.path }
+    }
+    if($rollbackErrors.Count){$rollbackFailed=$true;throw ('Restore failed; retained .tmp.bak files require manual recovery: '+($rollbackErrors -join ', '))}
+    throw $failure
+  } finally { if(-not $rollbackFailed){foreach($entry in $staged){foreach($scratch in @($entry.temp,($entry.temp+'.bak'),($entry.temp+'.rollback'))){if([IO.File]::Exists($scratch)){[IO.File]::Delete($scratch)}}}} }
+}
+function Save-ProgramSettings {
+  param($Value)
+  [void](Normalize-ProgramSettings $Value)
+  $settings=Read-ProgramSettings
+  foreach($section in @('startup','audio')) {
+    if($null -ne $Value.$section){foreach($p in $Value.$section.PSObject.Properties){$settings[$section][$p.Name]=$p.Value}}
+  }
+  foreach($kind in @('video','image')){if($null -ne $Value.defaults.$kind){foreach($p in $Value.defaults.$kind.PSObject.Properties){$settings.defaults[$kind][$p.Name]=$p.Value}}}
+  $settings=Normalize-ProgramSettings $settings
+  $files=[ordered]@{};$files[(Get-ProgramSettingsPath)]=$settings | ConvertTo-Json -Depth 10 -Compress
+  Write-ProgramFilesTransaction $files
+  return $settings
+}
+function Save-ProgramAudioSettings {
+  param($Value)
+  if ($null -eq $Value -or $Value -is [array]) { throw 'Audio settings object required' }
+  Assert-ProgramObject $Value @('volume','muted')
+  if ($null -eq $Value.volume -or $null -eq $Value.muted) { throw 'Volume and mute values required' }
+  # Only playback controls are available over LAN; administrative sections stay local.
+  $saved = Save-ProgramSettings ([pscustomobject]@{audio=$Value})
+  return $saved.audio
+}
+function Test-ProgramLocalRequest {
+  param([hashtable]$Headers,[string]$RemoteIp,[string]$Token)
+  $ip=$RemoteIp -replace '^::ffff:',''
+  if($ip -ne '127.0.0.1' -and $ip -ne '::1'){return $false}
+  if(-not $Headers.ContainsKey('x-kappi-token') -or $Headers['x-kappi-token'] -cne $Token){return $false}
+  $expectedPort=18081
+  $configuredPort=Get-Variable -Name Port -ValueOnly -ErrorAction SilentlyContinue
+  if($null -ne $configuredPort -and [int]$configuredPort -ge 1 -and [int]$configuredPort -le 65535){$expectedPort=[int]$configuredPort}
+  $originPattern='^http://(127\.0\.0\.1|localhost|\[::1\]):'+$expectedPort+'$'
+  $hostPattern='^(127\.0\.0\.1|localhost|\[::1\]):'+$expectedPort+'$'
+  if(-not $Headers.ContainsKey('host') -or [string]$Headers['host'] -notmatch $hostPattern){return $false}
+  if($Headers.ContainsKey('origin') -and [string]$Headers['origin'] -notmatch $originPattern){return $false}
+  return $true
+}
+function Get-PendingContentRoot {
+  try { return [string](([IO.File]::ReadAllText((Join-Path (Split-Path -Parent $UiStatePath) 'content-root.json')) | ConvertFrom-Json -ErrorAction Stop).path) } catch {return ''}
+}
+function Test-ProgramContentRootChanged {
+  param([string]$PendingRoot,[string]$ActiveRoot)
+  if ([string]::IsNullOrWhiteSpace($PendingRoot)) { return $false }
+  if ([string]::IsNullOrWhiteSpace($ActiveRoot)) { return $true }
+  $pending = [IO.Path]::GetFullPath($PendingRoot).TrimEnd('\','/')
+  $active = [IO.Path]::GetFullPath($ActiveRoot).TrimEnd('\','/')
+  return -not [string]::Equals($pending,$active,[StringComparison]::OrdinalIgnoreCase)
+}
+function Set-ProgramContentRoot {
+  param([string]$Path)
+  if($Path -notmatch '^[A-Za-z]:[\\/]' -or $Path.IndexOfAny([IO.Path]::GetInvalidPathChars()) -ge 0 -or $Path -match '[*?]'){throw 'Choose an existing absolute local folder'}
+  $full=[IO.Path]::GetFullPath($Path)
+  if($full.TrimEnd('\','/') -eq [IO.Path]::GetPathRoot($full).TrimEnd('\','/')){throw 'Choose a dedicated media folder, not a drive root'}
+  $privatePaths=@((Split-Path -Parent $UiStatePath))
+  if($OverlayExePath){$programRoot=[IO.Path]::GetFullPath((Split-Path -Parent $OverlayExePath));foreach($name in @('data','Logs','Updates','WebView2UserData')){$privatePaths+=Join-Path $programRoot $name}}
+  $prefix=$full.TrimEnd('\','/')+[IO.Path]::DirectorySeparatorChar
+  foreach($privatePath in $privatePaths){$private=[IO.Path]::GetFullPath($privatePath).TrimEnd('\','/');$privatePrefix=$private+[IO.Path]::DirectorySeparatorChar;if($full.TrimEnd('\','/') -eq $private -or $private.StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase) -or $full.StartsWith($privatePrefix,[StringComparison]::OrdinalIgnoreCase)){throw 'Media folder must not expose private program data'}}
+  if(-not [IO.Directory]::Exists($full)){throw 'Folder does not exist'}
+  Assert-ProgramMediaDirectory $full
+  $drive=[IO.DriveInfo]::new([IO.Path]::GetPathRoot($full));if($drive.DriveType -ne [IO.DriveType]::Fixed){throw 'Choose a local fixed drive'}
+  # Writability check creates only our own short-lived file. No media are moved.
+  $test=Join-Path $full ('.freakshow-write-'+[guid]::NewGuid().ToString('N'))
+  try{$handle=[IO.File]::Open($test,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None);$handle.Dispose()}finally{if([IO.File]::Exists($test)){[IO.File]::Delete($test)}}
+  $files=[ordered]@{};$files[(Join-Path (Split-Path -Parent $UiStatePath) 'content-root.json')]=@{path=$full}|ConvertTo-Json -Compress
+  Write-ProgramFilesTransaction $files
+  return @{ok=$true;requiresRestart=(Test-ProgramContentRootChanged $full $ContentRoot);path=$full}
+}
+function Initialize-ProgramOutput {
+  $settings=Read-ProgramSettings
+  if($settings.startup.outputMode -ne 'last'){Write-OverlayOutputEnabled ($settings.startup.outputMode -eq 'on')}
+  $script:ProgramOutputUntil=if($AutostartLaunch){(Get-NowMilliseconds)+1000*$settings.startup.delaySeconds}else{0}
+  $script:ProgramOutputInitialFileTime=if([IO.File]::Exists($OverlayOutputPath)){[IO.File]::GetLastWriteTimeUtc($OverlayOutputPath).Ticks}else{0}
+}
+function Update-ProgramConnectionStatus {
+  param([bool]$Connected,[int64]$At)
+  if($Connected){$script:OverlaySbLastConnectedAt=[DateTimeOffset]::FromUnixTimeMilliseconds($At).UtcDateTime.ToString('o')}
+  elseif($script:OverlaySbConnected){$script:OverlaySbLastError='Streamer.bot connection lost'}
+  $script:OverlaySbConnected=$Connected;$script:OverlaySbAt=$At
+}
+function Normalize-ProgramBackupFiles {
+  param($Files,[switch]$Export,[Collections.Generic.List[string]]$Warnings)
+  $allowed=@('program-settings.json','overlay-layers.json','output-areas.json','emote-rain-settings.json','ui-preferences.json','video-overlay-settings.json','image-overlays.json')
+  Assert-ProgramObject $Files $allowed
+  if($null -eq $Files.'program-settings.json'){throw 'Missing program settings'}
+  $result=[ordered]@{'program-settings.json'=(Normalize-ProgramSettings $Files.'program-settings.json')}
+  if($null -ne $Files.'overlay-layers.json') {
+    Assert-ProgramObject $Files.'overlay-layers.json' @('order','ok')
+    $order=@($Files.'overlay-layers.json'.order)
+    foreach($key in $order){if($OverlayLayerKeys -notcontains [string]$key){throw 'Unknown overlay layer'}}
+    $result['overlay-layers.json']=@{order=$order}
+  }
+  if($null -ne $Files.'output-areas.json') {
+    Assert-ProgramObject $Files.'output-areas.json' @('areas','ok','updatedAt')
+    Assert-ProgramObject $Files.'output-areas.json'.areas $script:OutputAreaNames
+    $areas=[ordered]@{}
+    foreach($name in $script:OutputAreaNames){$entry=$Files.'output-areas.json'.areas.$name;Assert-ProgramObject $entry @('local','output');$areas[$name]=@{local=(ConvertTo-ProgramBoolean $entry.local);output=(ConvertTo-ProgramBoolean $entry.output)}}
+    $result['output-areas.json']=@{areas=$areas}
+  }
+  if($null -ne $Files.'emote-rain-settings.json') {
+    $entry=$Files.'emote-rain-settings.json';Assert-ProgramObject $entry @('enabled','sizeLevel','speedLevel','version','updatedAt')
+    $result['emote-rain-settings.json']=@{enabled=(ConvertTo-ProgramBoolean $entry.enabled);sizeLevel=(ConvertTo-ProgramNumber $entry.sizeLevel 6 1 10);speedLevel=(ConvertTo-ProgramNumber $entry.speedLevel 5 1 10);version=3}
+  }
+  if($null -ne $Files.'ui-preferences.json') {
+    $ui=$Files.'ui-preferences.json';$keys=@('kappi.ui.theme','kappi.ui.lang','kappi.ui.font','kappi.video.groups','kappi.image.groups','kappi.image.itemGroups','kappi.emoterain.groups','kappi.emoterain.itemGroups')
+    Assert-ProgramObject $ui $keys
+    $safe=[ordered]@{}
+    foreach($key in $keys){if($null -ne $ui.$key){if($ui.$key -isnot [string] -or $ui.$key.Length -gt 100000){throw 'Invalid UI preference'};$safe[$key]=$ui.$key}}
+    $result['ui-preferences.json']=$safe
+  }
+  foreach($name in @('video-overlay-settings.json','image-overlays.json')) {
+    $entry=$Files.$name;if($null -eq $entry){continue}
+    $listKey=if($name -eq 'image-overlays.json'){'images'}else{'items'}
+    Assert-ProgramObject $entry @($listKey,'ok','updatedAt')
+    $items=@();if(@($entry.$listKey).Count -gt 5000){throw 'Too many media entries'}
+    $itemIndex=-1
+    foreach($item in @($entry.$listKey)) {
+      $itemIndex++
+      if($null -eq $item){continue}
+      try {
+      if($Export){$item=$item|ConvertTo-Json -Depth 30 -Compress|ConvertFrom-Json}
+      foreach($key in @('path','videoPath','sourceFile','bubbleTextFile','bubbleAssetPath')) {
+        $relative=[string]$item.$key
+        if($relative -and ($relative -match '(^[\\/]|:|(^|[\\/])\.\.([\\/]|$)|[\x00-\x1f])')){
+          if(-not $Export -or $key -eq 'videoPath' -or ($key -eq 'path' -and $listKey -eq 'images')){throw 'Backup media paths must stay relative to Content'}
+          $item.PSObject.Properties.Remove($key)
+          if($key -eq 'bubbleTextFile' -and $null -ne $item.bubbleReadFromFile){$item.bubbleReadFromFile=$false}
+          if($null -ne $Warnings){$Warnings.Add(($name+': entry '+$itemIndex+' field '+$key+' omitted (non-relative path)'))}
+        }
+      }
+      $normalized=if($listKey -eq 'images'){Build-ImageOverlayJson $item | ConvertFrom-Json}else{Normalize-VideoOverlayItem $item}
+      if($null -eq $normalized){throw 'Invalid media entry'}
+      $items+=,$normalized
+      }catch{if(-not $Export){throw};if($null -ne $Warnings){$Warnings.Add(($name+': entry '+$itemIndex+' omitted (incomplete, invalid or nonportable media settings)'))}}
+    }
+    $result[$name]=@{$listKey=$items}
+  }
+  return $result
+}
+function Get-ProgramBackup {
+  $files=[ordered]@{'program-settings.json'=(Read-ProgramSettings);'overlay-layers.json'=(Read-OverlayLayersJson | ConvertFrom-Json);'output-areas.json'=(Read-OutputAreasJson | ConvertFrom-Json)}
+  # Read only fixed, public configuration files. Never enumerate config or touch DPAPI.
+  $paths=@{'emote-rain-settings.json'=$SettingsPath;'video-overlay-settings.json'=$VideoOverlaysPath;'image-overlays.json'=$ImageOverlaysPath}
+  foreach($name in $paths.Keys){if($paths[$name] -and [IO.File]::Exists($paths[$name])){$files[$name]=[IO.File]::ReadAllText($paths[$name])|ConvertFrom-Json -ErrorAction Stop}}
+  if([IO.File]::Exists($UiStatePath)) {
+    $ui=[IO.File]::ReadAllText($UiStatePath)|ConvertFrom-Json -ErrorAction Stop;$safe=[ordered]@{}
+    foreach($key in @('kappi.ui.theme','kappi.ui.lang','kappi.ui.font','kappi.video.groups','kappi.image.groups','kappi.image.itemGroups','kappi.emoterain.groups','kappi.emoterain.itemGroups')){if($null -ne $ui.$key){$safe[$key]=[string]$ui.$key}}
+    $files['ui-preferences.json']=$safe
+  }
+  $warnings=[Collections.Generic.List[string]]::new()
+  $normalized=Normalize-ProgramBackupFiles $files -Export -Warnings $warnings
+  $excluded=@('credentials','connections','absolute-paths','media-files','notes','game-controls','operating-system-autostart','unrecognized-media-fields')
+  if($warnings.Count){$excluded+='nonportable-or-incomplete-media-settings (see warnings)'}
+  $backup=[ordered]@{format='FreakShow.SettingsBackup';version=1;createdAt=[DateTime]::UtcNow.ToString('o');coveredSections=@('program','media-settings-relative-paths','emote-rain','theme-language-font-groups','layers','output-areas');excludedSections=$excluded;warnings=@($warnings.ToArray());files=$normalized}
+  # Include generous whitespace allowance: UI downloads pretty-printed JSON and
+  # must be able to import the exact downloaded file under the same 4 MiB limit.
+  if([Text.Encoding]::UTF8.GetByteCount(($backup|ConvertTo-Json -Depth 40)) -gt 4194304){throw 'Settings backup exceeds the 4 MiB restore limit'}
+  return $backup
+}
+function Restore-ProgramBackup {
+  param($Backup)
+  Assert-ProgramObject $Backup @('format','version','createdAt','coveredSections','excludedSections','warnings','files')
+  if($Backup.format -cne 'FreakShow.SettingsBackup' -or $Backup.version -ne 1){throw 'Unsupported FreakShow backup format'}
+  $normalized=Normalize-ProgramBackupFiles $Backup.files
+  $files=[ordered]@{};$config=Split-Path -Parent $UiStatePath
+  foreach($name in $normalized.Keys) {
+    if($name -eq 'ui-preferences.json') {
+      $map=@{};if([IO.File]::Exists($UiStatePath)){$existing=[IO.File]::ReadAllText($UiStatePath)|ConvertFrom-Json -ErrorAction Stop;foreach($p in $existing.PSObject.Properties){$map[$p.Name]=$p.Value}}
+      foreach($key in $normalized[$name].Keys){$map[$key]=$normalized[$name][$key]}
+      $files[$UiStatePath]=$map|ConvertTo-Json -Depth 10 -Compress
+    }else{$files[(Join-Path $config $name)]=$normalized[$name]|ConvertTo-Json -Depth 30 -Compress}
+  }
+  Write-ProgramFilesTransaction $files
+  return @{ok=$true;requiresRestart=$true}
+}
 
 function ConvertFrom-StreamerBotImportCode {
   param([Parameter(Mandatory = $true)][string]$Code)
@@ -71,6 +357,30 @@ function ConvertTo-StreamerBotImportCode {
   } finally { $output.Dispose() }
 }
 
+function Test-CompleteStreamerBotImportCode {
+  param([string]$Code)
+  try {
+    $import=ConvertFrom-StreamerBotImportCode -Code $Code
+    $expected=@{
+      'FreakShow - Chat Sender'='3b7055ed-ede0-4eca-bd05-450802984f3c'
+      'FreakShow - Output Receiver Live'='2d652d07-1be0-49aa-a3f7-a42312841404'
+      'FreakShow - Resolve Output'='8e3f3ac7-0b6b-4ab4-8b90-4fa6230193ad'
+      'FreakShow - Process Event'='6b99b0b0-e72c-46a4-900d-a09c89483de1'
+      'FreakShow - Just Chatting'='f5c3bfa8-4ac8-445e-830d-683392d22566'
+      'FreakShow - Integration Status'='250af50d-8929-49e7-9c31-aee8cbb2b6cb'
+    }
+    if(@($import.data.actions).Count -ne 6 -or $import.meta.autoRunAction -or [string]$import.meta.version -ne '1.1.0'){return $false}
+    $seen=@{}
+    foreach($action in $import.data.actions){
+      $name=[string]$action.name
+      if(!$expected.ContainsKey($name) -or [string]$action.id -ne $expected[$name] -or $seen.ContainsKey($name)){return $false}
+      $seen[$name]=$true
+      if(@($action.triggers).Count -gt 0){return $false}
+    }
+    return $true
+  }catch{return $false}
+}
+
 function Merge-StreamerBotImportCodes {
   param(
     [Parameter(Mandatory = $true)][string]$ChatCode,
@@ -86,22 +396,31 @@ function Merge-StreamerBotImportCodes {
   }
   $actions = @()
   $seen = @{}
-  $allActions = @($receiverImport.data.actions) + @($chatImport.data.actions)
+  $seenIds = @{}
+  $allActions = @($chatImport.data.actions) + @($receiverImport.data.actions)
   if ($null -ne $processImport) { $allActions += @($processImport.data.actions) }
   foreach ($action in $allActions) {
     $name = [string]$action.name
-    if ([string]::IsNullOrWhiteSpace($name) -or $seen.ContainsKey($name)) { continue }
-    $seen[$name] = $true
+    $id = [string]$action.id
+    if ([string]::IsNullOrWhiteSpace($name)) { throw 'Import action name is missing.' }
+    if ($seen.ContainsKey($name)) {
+      if ($seen[$name] -ne $id) { throw 'Conflicting import action identity.' }
+      continue
+    }
+    if ($seenIds.ContainsKey($id)) { throw 'Duplicate import action identity.' }
+    $seenIds[$id]=$true
+    $seen[$name] = $id
     $actions += $action
   }
   $chatImport.data.actions = $actions
   $chatImport.meta.name = 'FreakShow'
-  $chatImport.meta.description = 'FreakShow Output Receiver, Resolver, Chat Sender und Process Event'
+  $chatImport.meta.description = 'FreakShow: Chat, Output, Process Events, Just Chatting und lesende Integrationsdiagnose'
   return ConvertTo-StreamerBotImportCode -Import $chatImport
 }
 
 if ([string]::IsNullOrWhiteSpace($ChatImportCode)) {
-  $chatImportPath = Join-Path $PSScriptRoot 'FreakShow-Chat-Sender.sb'
+  $chatImportPath = Join-Path $PSScriptRoot 'FreakShow.sb'
+  if(!(Test-Path -LiteralPath $chatImportPath -PathType Leaf)){$chatImportPath=Join-Path $PSScriptRoot 'FreakShow-Chat-Sender.sb'}
   try {
     if (Test-Path -LiteralPath $chatImportPath -PathType Leaf) {
       $ChatImportCode = [System.IO.File]::ReadAllText($chatImportPath, [System.Text.Encoding]::UTF8).Trim()
@@ -130,13 +449,14 @@ if ([string]::IsNullOrWhiteSpace($ProcessEventImportCode)) {
     $ProcessEventImportCode = ''
   }
 }
-if (-not [string]::IsNullOrWhiteSpace($ChatImportCode) -and -not [string]::IsNullOrWhiteSpace($OutputImportCode)) {
+if (!(Test-CompleteStreamerBotImportCode $ChatImportCode) -and -not [string]::IsNullOrWhiteSpace($ChatImportCode) -and -not [string]::IsNullOrWhiteSpace($OutputImportCode)) {
   try {
     $ChatImportCode = Merge-StreamerBotImportCodes -ChatCode $ChatImportCode -ReceiverCode $OutputImportCode -ProcessEventCode $ProcessEventImportCode
   } catch {
     Write-Warning ('FreakShow Streamer.bot-Import konnte nicht zusammengeführt werden: ' + $_.Exception.Message)
   }
 }
+$StreamerBotImportComplete=Test-CompleteStreamerBotImportCode $ChatImportCode
 # Die eingebettete PowerShell-Runspace laedt System.Security nicht auf jedem Rechner
 # automatisch. DPAPI fuer private Zugangsdaten deshalb explizit bereitstellen.
 try { Add-Type -AssemblyName System.Security -ErrorAction Stop } catch {}
@@ -173,6 +493,53 @@ if (-not $ControlToken) {
 
 function Get-NowMilliseconds {
   return [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+}
+
+$AudioOutputPath = Join-Path (Split-Path -Parent $AllowedIpsPath) 'audio-output-device.json'
+$script:AudioOutputStatus = $null
+$script:AudioDiscoveryRequest = ''
+$script:AudioDiscoveryUntil = 0
+
+function Get-AudioOutputDeviceId {
+  try {
+    $saved = Get-Content -LiteralPath $AudioOutputPath -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+    if ($saved.deviceId -is [string] -and $saved.deviceId.Length -le 256) { return $saved.deviceId }
+  } catch {}
+  return ''
+}
+
+function Get-AudioOutputJson {
+  $audio = $script:AudioOutputStatus
+  if ($audio -and (Get-NowMilliseconds) - $audio.updatedAt -gt 10000) { $audio = $null }
+  $request = if ((Get-NowMilliseconds) -lt $script:AudioDiscoveryUntil) { $script:AudioDiscoveryRequest } else { '' }
+  return (@{ deviceId = (Get-AudioOutputDeviceId); runtime = $audio; discoveryRequest = $request } | ConvertTo-Json -Depth 5 -Compress)
+}
+
+function Update-AudioOutputStatus {
+  param($Audio)
+  if ($null -eq $Audio) { return }
+  $devices = @(
+    foreach ($device in @($Audio.devices) | Select-Object -First 64) {
+      if ($device.id -isnot [string] -or $device.id.Length -lt 1 -or $device.id.Length -gt 256) { continue }
+      $label = [string]$device.label
+      if ($label.Length -gt 240) { $label = $label.Substring(0, 240) }
+      @{ id = $device.id; label = $label }
+    }
+  )
+  $discoveryState = if ($Audio.discoveryState -in @('searching', 'done', 'denied', 'no-input', 'failed', 'hidden')) { [string]$Audio.discoveryState } else { '' }
+  $script:AudioOutputStatus = @{
+    devices = $devices
+    supported = $Audio.supported -eq $true
+    activeDeviceId = [string]$Audio.activeDeviceId
+    failed = $Audio.failed -eq $true
+    discoveryState = $discoveryState
+    discoveryRequest = if ($Audio.discoveryRequest -match '^[a-f0-9]{32}$') { [string]$Audio.discoveryRequest } else { '' }
+    updatedAt = Get-NowMilliseconds
+  }
+  if ($script:AudioDiscoveryRequest -and $Audio.discoveryRequest -eq $script:AudioDiscoveryRequest -and
+      $discoveryState -in @('done', 'denied', 'no-input', 'failed', 'hidden')) {
+    $script:AudioDiscoveryUntil = 0
+  }
 }
 
 function Clamp-Int {
@@ -856,7 +1223,8 @@ function Build-ImageOverlayJson {
   # Je Bild getrennt: auf diesem PC zeigen / in der OBS-Ausgabe zeigen.
   $showLocal  = if ($null -ne $Item.showLocal -and -not [bool]$Item.showLocal) { 'false' } else { 'true' }
   $showOutput = if ($null -ne $Item.showOutput -and -not [bool]$Item.showOutput) { 'false' } else { 'true' }
-  return ('{"id":"' + (Escape-JsonString $id) + '","name":"' + (Escape-JsonString $name) + '","path":"' + (Escape-JsonString $path) + '","x":' + $x + ',"y":' + $y + ',"width":' + $w + ',"height":' + $h + ',"enabled":' + $enabled + ',"opacity":' + $opacity + ',"contentScale":' + $contentScale + ',"colorOn":' + $colorOn + ',"color":"' + (Escape-JsonString $color) + '","triggerOn":' + $triggerOn + ',"trigger":"' + (Escape-JsonString $trigger) + '","showLocal":' + $showLocal + ',"showOutput":' + $showOutput + '}')
+  $durationSeconds = ConvertTo-SafeDouble -Value $Item.durationSeconds -Fallback 0 -Min 0 -Max 86400
+  return ('{"id":"' + (Escape-JsonString $id) + '","name":"' + (Escape-JsonString $name) + '","path":"' + (Escape-JsonString $path) + '","x":' + $x + ',"y":' + $y + ',"width":' + $w + ',"height":' + $h + ',"enabled":' + $enabled + ',"opacity":' + $opacity + ',"contentScale":' + $contentScale + ',"colorOn":' + $colorOn + ',"color":"' + (Escape-JsonString $color) + '","triggerOn":' + $triggerOn + ',"trigger":"' + (Escape-JsonString $trigger) + '","showLocal":' + $showLocal + ',"showOutput":' + $showOutput + ',"durationSeconds":' + $durationSeconds + '}')
 }
 
 function Read-ImageOverlaysJson {
@@ -1093,6 +1461,12 @@ function Read-ExcludedApps {
 # Overlay-Ausgabe an/aus. AUS blendet das Overlay nur AUS (Suspend), die EXE + ihr Port
 # bleiben – anders als früher, wo Stop die EXE killte und der Watchdog die Bridge mitriss.
 function Read-OverlayOutputEnabled {
+  if($script:ProgramOutputUntil -gt (Get-NowMilliseconds)){
+    $currentTime=if([IO.File]::Exists($OverlayOutputPath)){[IO.File]::GetLastWriteTimeUtc($OverlayOutputPath).Ticks}else{0}
+    if($currentTime -eq $script:ProgramOutputInitialFileTime){return $false}
+    # A deliberate hotkey/file change overrides a pending Windows start delay.
+    $script:ProgramOutputUntil=0
+  }
   try {
     if (Test-Path -LiteralPath $OverlayOutputPath) {
       $o = (Get-Content -LiteralPath $OverlayOutputPath -Raw -ErrorAction Stop) | ConvertFrom-Json -ErrorAction Stop
@@ -1102,6 +1476,7 @@ function Read-OverlayOutputEnabled {
   return $true  # Standard: Ausgabe an
 }
 function Write-OverlayOutputEnabled([bool]$Enabled) {
+  $script:ProgramOutputUntil=0
   try {
     $dir = Split-Path -Parent $OverlayOutputPath
     if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
@@ -2242,35 +2617,136 @@ function Get-RunningProcessesJson {
   return ('{"ok":true,"processes":[' + ($parts -join ',') + ']}')
 }
 
-# ---- Autostart mit Windows: ein Registry-Run-Eintrag (nur fuer den aktuellen
-# Benutzer, HKCU) startet Start-Overlay.bat beim Anmelden. An/Aus per Panel-Schalter. ----
+# ---- Autostart mit Windows -------------------------------------------------
 $AutostartRunKey    = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $AutostartValueName = 'FreakShowOverlay'
-function Test-AutostartEnabled {
+$AutostartTaskName = 'FreakShowOverlay'
+if ($EmbeddedHost) {
+  $hash = [System.Security.Cryptography.SHA256]::Create()
   try {
-    $v = Get-ItemProperty -LiteralPath $AutostartRunKey -Name $AutostartValueName -ErrorAction Stop
-    return ($null -ne $v.$AutostartValueName)
+    $install = $OverlayExePath.ToUpperInvariant()
+    $bytes = $hash.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($install))
+    $AutostartTaskName += '-' + ([BitConverter]::ToString($bytes, 0, 8) -replace '-', '')
+  } finally { $hash.Dispose() }
+}
+function Test-FreakShowAutostartOwner {
+  param($Task)
+  try {
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $owner = [string]$Task.Principal.UserId
+    if ($owner -eq $identity.Name -or $owner -eq $identity.User.Value) { return $true }
+    $account = New-Object Security.Principal.NTAccount($owner)
+    return ($account.Translate([Security.Principal.SecurityIdentifier]).Value -eq $identity.User.Value)
+  } catch { return $false }
+}
+function Get-FreakShowAutostartTasks {
+  param([switch]$IncludeStale)
+  foreach ($task in @(Get-ScheduledTask -TaskName 'FreakShowOverlay*' -TaskPath '\' -ErrorAction SilentlyContinue)) {
+    if ($task.TaskName -notmatch '^FreakShowOverlay(?:-[A-Fa-f0-9]{16})?$') { continue }
+    if (-not (Test-FreakShowAutostartOwner $task)) { continue }
+    $actions = @($task.Actions)
+    if ($actions.Count -ne 1) { continue }
+    $exe = [string]$actions[0].Execute
+    if ($exe -eq $OverlayExePath) { $task; continue }
+    # Recover only abandoned FreakShow installations of this Windows user.
+    if ($IncludeStale -and [IO.Path]::GetFileName($exe) -eq 'FreakShow.exe' -and
+        (Test-FreakShowAutostartPathMissing $exe)) { $task }
+  }
+}
+function Test-FreakShowAutostartPathMissing {
+  param([string]$Path)
+  # An offline share, removable disk or inaccessible file is not an abandoned install.
+  if ($Path -notmatch '^[A-Za-z]:[\\/]') { return $false }
+  try {
+    $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($Path))
+    if (-not $drive.IsReady -or $drive.DriveType -ne [IO.DriveType]::Fixed) { return $false }
+    [void][IO.File]::GetAttributes($Path)
+    return $false
+  } catch [IO.FileNotFoundException] { return $true }
+    catch [IO.DirectoryNotFoundException] { return $true }
+    catch { return $false }
+}
+function Get-FreakShowAutostartTask {
+  return (Get-FreakShowAutostartTasks | Select-Object -First 1)
+}
+function ConvertTo-FreakShowCommandLineArgument {
+  param([string]$Value)
+  # Windows CommandLineToArgvW doubles backslashes before quotes and the closing quote.
+  $escaped = [regex]::Replace($Value, '(\\*)"', { param($m) $m.Groups[1].Value + $m.Groups[1].Value + '\"' })
+  $escaped = [regex]::Replace($escaped, '(\\+)$', { param($m) $m.Value + $m.Value })
+  return '"' + $escaped + '"'
+}
+function Test-LegacyAutostartForThisInstall {
+  try {
+    $item = Get-ItemProperty -LiteralPath $AutostartRunKey -Name $AutostartValueName -ErrorAction Stop
+    $command = [string]$item.$AutostartValueName
+    if (-not $EmbeddedHost) { return -not [string]::IsNullOrWhiteSpace($command) }
+    return $command.StartsWith(('"' + $OverlayExePath + '" '), [StringComparison]::OrdinalIgnoreCase)
+  } catch { return $false }
+}
+function Test-AutostartEnabled {
+  if (-not $EmbeddedHost) { return (Test-LegacyAutostartForThisInstall) }
+  try {
+    $task = Get-FreakShowAutostartTask
+    return ($null -ne $task -and $task.State -ne 'Disabled' -and $task.Actions.Execute -contains $OverlayExePath)
   } catch { return $false }
 }
 function Set-AutostartState {
   param([bool]$Enabled)
   try {
-    if ($Enabled) {
-      if (-not (Test-Path -LiteralPath $AutostartRunKey)) { New-Item -Path $AutostartRunKey -Force | Out-Null }
-      # Im neuen Host zeigt der Run-Eintrag direkt auf dieselbe EXE. Die Bridge
-      # laeuft dort als eingebettete Runspace und benoetigt keinen Script-Starter.
-      if ($EmbeddedHost) {
-        $contentRoot = $ContentRoot
-        $cmd = '"' + $OverlayExePath + '" --content-root "' + $contentRoot + '"'
-      } else {
-        $cmd = 'wscript.exe "' + (Join-Path $PSScriptRoot 'Start-Overlay.vbs') + '"'
+    if ($Enabled -and $EmbeddedHost) {
+      # The executable requests elevation. Start it through Task Scheduler at logon.
+      $taskUser = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+      $arguments = '--autostart --content-root ' + (ConvertTo-FreakShowCommandLineArgument $ContentRoot)
+      $action = New-ScheduledTaskAction -Execute $OverlayExePath -Argument $arguments -WorkingDirectory (Split-Path -Parent $OverlayExePath)
+      $trigger = New-ScheduledTaskTrigger -AtLogOn -User $taskUser
+      $principal = New-ScheduledTaskPrincipal -UserId $taskUser -LogonType Interactive -RunLevel Highest
+      $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero)
+      $existing = @(Get-FreakShowAutostartTasks -IncludeStale)
+      $collision = Get-ScheduledTask -TaskName $AutostartTaskName -TaskPath '\' -ErrorAction SilentlyContinue
+      if ($collision -and -not (Test-FreakShowAutostartOwner $collision)) { throw 'Der Aufgabenname wird bereits von einem anderen Windows-Benutzer verwendet.' }
+      Register-ScheduledTask -TaskName $AutostartTaskName -TaskPath '\' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force -ErrorAction Stop | Out-Null
+      foreach ($old in $existing) {
+        if ($old.TaskName -ne $AutostartTaskName) { Unregister-ScheduledTask -TaskName $old.TaskName -TaskPath '\' -Confirm:$false -ErrorAction Stop }
       }
-      Set-ItemProperty -LiteralPath $AutostartRunKey -Name $AutostartValueName -Value $cmd -Force
+      if (Test-LegacyAutostartForThisInstall) {
+        Remove-ItemProperty -LiteralPath $AutostartRunKey -Name $AutostartValueName -ErrorAction SilentlyContinue
+      }
+    } elseif ($Enabled) {
+      if (-not (Test-Path -LiteralPath $AutostartRunKey)) { New-Item -Path $AutostartRunKey -Force | Out-Null }
+      $command = 'wscript.exe "' + (Join-Path $PSScriptRoot 'Start-Overlay.vbs') + '"'
+      Set-ItemProperty -LiteralPath $AutostartRunKey -Name $AutostartValueName -Value $command -Force
     } else {
-      Remove-ItemProperty -LiteralPath $AutostartRunKey -Name $AutostartValueName -ErrorAction SilentlyContinue
+      if ($EmbeddedHost) {
+        foreach ($existing in @(Get-FreakShowAutostartTasks -IncludeStale)) {
+          Unregister-ScheduledTask -TaskName $existing.TaskName -TaskPath '\' -Confirm:$false -ErrorAction Stop
+        }
+      }
+      if (Test-LegacyAutostartForThisInstall) {
+        Remove-ItemProperty -LiteralPath $AutostartRunKey -Name $AutostartValueName -ErrorAction Stop
+      }
     }
     return $true
-  } catch { return $false }
+  } catch {
+    Write-Warning ('FreakShow-Autostart: ' + $_.Exception.Message)
+    return $false
+  }
+}
+function Initialize-FreakShowAutostart {
+  if (-not $EmbeddedHost) { return }
+  try {
+    $tasks = @(Get-FreakShowAutostartTasks -IncludeStale)
+    $current = $tasks | Where-Object { $_.TaskName -eq $AutostartTaskName } | Select-Object -First 1
+    if ($current -and $current.State -eq 'Disabled') { return }
+    # A healthy task already uses live configuration plus its saved fallback.
+    # A one-off manual --content-root override must not rewrite that fallback.
+    if ($current -and $current.Actions[0].Arguments -match '^--autostart\s' -and
+        $current.Principal.RunLevel -eq 'Highest' -and $current.Principal.LogonType -eq 'Interactive' -and
+        $current.Actions[0].WorkingDirectory -eq (Split-Path -Parent $OverlayExePath)) { return }
+    $enabled = @($tasks | Where-Object { $_.State -ne 'Disabled' }).Count -gt 0
+    if (-not $enabled -and -not (Test-LegacyAutostartForThisInstall)) { return }
+    [void](Set-AutostartState -Enabled $true)
+  } catch { Write-Warning ('FreakShow-Autostart: ' + $_.Exception.Message) }
 }
 function Build-AutostartJson {
   $on = if (Test-AutostartEnabled) { 'true' } else { 'false' }
@@ -2298,7 +2774,14 @@ function Write-ImageOverlaysJson {
     foreach ($it in @($Incoming.images)) { $o = Build-ImageOverlayJson $it; if ($o) { $parts += $o } }
   }
   $json = '{"images":[' + ($parts -join ',') + ']}'
-  try { Set-Content -LiteralPath $ImageOverlaysPath -Value $json -Encoding UTF8 } catch {}
+  $tempPath = $ImageOverlaysPath + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
+  try {
+    [IO.File]::WriteAllText($tempPath, $json, [Text.UTF8Encoding]::new($true))
+    if ([IO.File]::Exists($ImageOverlaysPath)) { [IO.File]::Replace($tempPath, $ImageOverlaysPath, $null) }
+    else { [IO.File]::Move($tempPath, $ImageOverlaysPath) }
+  } finally {
+    if ([IO.File]::Exists($tempPath)) { [IO.File]::Delete($tempPath) }
+  }
   return ('{"ok":true,"images":[' + ($parts -join ',') + ']}')
 }
 
@@ -2557,6 +3040,8 @@ function Sync-EffectFilesFromItems {
       if (-not $changed) { continue }
 
       $srcAbs = [System.IO.Path]::GetFullPath((Join-Path $contentRoot $src))
+      $contentPrefix = $contentRoot.TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
+      if (-not $srcAbs.StartsWith($contentPrefix, [StringComparison]::OrdinalIgnoreCase)) { continue }
       $dir = Split-Path -Parent $srcAbs
       if (-not (Test-Path -LiteralPath $dir -PathType Container)) { continue }
 
@@ -3004,6 +3489,132 @@ function Write-HttpResponse {
     $Stream.Write($bodyBytes, 0, $bodyBytes.Length)
   }
   $Stream.Flush()
+}
+
+function Get-ObsConnectionPath { return (Join-Path (Split-Path -Parent $UiStatePath) 'obs-connection.dat') }
+function Read-ObsConnectionConfig {
+  $path = Get-ObsConnectionPath
+  if (-not [IO.File]::Exists($path)) { return $null }
+  try {
+    $protected = [Convert]::FromBase64String([IO.File]::ReadAllText($path).Trim())
+    $plain = [Security.Cryptography.ProtectedData]::Unprotect($protected, [Text.Encoding]::UTF8.GetBytes('FreakShow.ObsConnection.v1'), [Security.Cryptography.DataProtectionScope]::CurrentUser)
+    return ([Text.Encoding]::UTF8.GetString($plain) | ConvertFrom-Json -ErrorAction Stop)
+  } catch { throw 'Saved OBS connection could not be decrypted for this Windows user' }
+}
+function Write-ObsConnectionConfig {
+  param($Config)
+  $path = Get-ObsConnectionPath
+  [void][IO.Directory]::CreateDirectory((Split-Path -Parent $path))
+  $plain = [Text.Encoding]::UTF8.GetBytes(($Config | ConvertTo-Json -Depth 4 -Compress))
+  $protected = [Security.Cryptography.ProtectedData]::Protect($plain, [Text.Encoding]::UTF8.GetBytes('FreakShow.ObsConnection.v1'), [Security.Cryptography.DataProtectionScope]::CurrentUser)
+  $temp = $path + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
+  try {
+    [IO.File]::WriteAllText($temp, [Convert]::ToBase64String($protected), [Text.Encoding]::ASCII)
+    if ([IO.File]::Exists($path)) { [IO.File]::Replace($temp, $path, [NullString]::Value) } else { [IO.File]::Move($temp, $path) }
+  } finally { if ([IO.File]::Exists($temp)) { [IO.File]::Delete($temp) } }
+}
+function Initialize-ObsConnection {
+  $script:ObsConnectionError = ''
+  try {
+    if ($null -eq $script:ObsConnection) {
+      if (-not ('FreakShowObs.Connection' -as [type])) {
+        $source = Join-Path $PSScriptRoot 'ObsConnection.cs'
+        if (-not [IO.File]::Exists($source)) { throw 'OBS connection component unavailable' }
+        Add-Type -Path $source -ReferencedAssemblies 'System.dll','System.Core.dll','System.Web.Extensions.dll'
+      }
+      $script:ObsConnection = New-Object FreakShowObs.Connection -ArgumentList ($Port + 2)
+    }
+    $saved = Read-ObsConnectionConfig
+    if ($saved) { $script:ObsConnection.Configure(($saved.config | ConvertTo-Json -Depth 4 -Compress), [string]$saved.password) }
+  } catch { $script:ObsConnectionError = 'OBS connection initialization failed' }
+}
+function Test-ObsRequestOrigin {
+  param([hashtable]$Headers)
+  if (-not $Headers.ContainsKey('host')) { return $false }
+  try {
+    $uri = [Uri]('http://' + $Headers['host'])
+    if ($uri.Port -ne $Port -or $uri.UserInfo -or $uri.AbsolutePath -ne '/' -or $uri.Query -or $uri.Fragment) { return $false }
+    $hostName = $uri.Host.Trim('[',']')
+    $hostAddress = $null
+    if ([Net.IPAddress]::TryParse($hostName, [ref]$hostAddress)) { $hostName = $hostAddress.ToString() }
+    $own = @('localhost','127.0.0.1','::1',[Net.Dns]::GetHostName()) + @(Get-LocalMachineIps)
+    if ($own -notcontains $hostName) { return $false }
+    $originHost = if ($hostName.Contains(':')) { '[' + $hostName + ']' } else { $hostName.ToLowerInvariant() }
+    $expectedOrigin = 'http://' + $originHost + $(if (-not $uri.IsDefaultPort) { ':' + $Port })
+    if ($Headers.ContainsKey('origin') -and $Headers['origin'] -cne $expectedOrigin) { return $false }
+    if ($Headers.ContainsKey('sec-fetch-site') -and $Headers['sec-fetch-site'] -notin @('same-origin','none')) { return $false }
+    return $true
+  } catch { return $false }
+}
+function Set-ObsConnectionConfig {
+  param($Incoming)
+  if ($null -eq $script:ObsConnection) { throw 'OBS connection component unavailable' }
+  Assert-ProgramObject $Incoming @('enabled','host','port','secure','mediaPort','lan','fps','quality','maxWidth','maxHeight','password','clearPassword')
+  if ($null -eq $Incoming -or $Incoming.enabled -isnot [bool]) { throw 'Boolean enabled required' }
+  $saved = Read-ObsConnectionConfig
+  $password = if ($saved) { [string]$saved.password } else { '' }
+  if ($null -ne $Incoming.clearPassword -and $Incoming.clearPassword -isnot [bool]) { throw 'Boolean clearPassword required' }
+  if ($Incoming.clearPassword) { $password = '' }
+  if ($null -ne $Incoming.password) {
+    if ($Incoming.password -isnot [string] -or $Incoming.password.Length -gt 1024) { throw 'Invalid password value' }
+    $password = [string]$Incoming.password
+  }
+  $config = [ordered]@{}
+  foreach ($name in @('enabled','host','port','secure','mediaPort','lan','fps','quality','maxWidth','maxHeight')) { if ($null -ne $Incoming.$name) { $config[$name] = $Incoming.$name } }
+  $json = $config | ConvertTo-Json -Depth 4 -Compress
+  # Configure validates before starting its background worker. Roll back if persistence fails.
+  $script:ObsConnection.Configure($json, $password)
+  try { Write-ObsConnectionConfig ([ordered]@{config=$config;password=$password}) }
+  catch {
+    if ($saved) { $script:ObsConnection.Configure(($saved.config | ConvertTo-Json -Depth 4 -Compress), [string]$saved.password) } else { $script:ObsConnection.Disconnect() }
+    throw 'OBS connection could not be saved'
+  }
+  $script:ObsConnectionError = ''
+  return '{"ok":true}'
+}
+
+function Read-ObsPluginPayload {
+  param([string]$Command, [int]$MaxLength)
+
+  $pipe = [System.IO.Pipes.NamedPipeClientStream]::new(
+    '.', 'FreakShow.OBS.v1', [System.IO.Pipes.PipeDirection]::InOut,
+    [System.IO.Pipes.PipeOptions]::Asynchronous, [System.Security.Principal.TokenImpersonationLevel]::Identification
+  )
+  $deadline = [System.Threading.CancellationTokenSource]::new(750)
+  $timer = [Diagnostics.Stopwatch]::StartNew()
+  try {
+    $pipe.Connect(80)
+    $request = [System.Text.Encoding]::ASCII.GetBytes($Command)
+    $write = $pipe.WriteAsync($request, 0, $request.Length, $deadline.Token)
+    if (-not $write.Wait([Math]::Max(1, 750 - [int]$timer.ElapsedMilliseconds))) { return }
+    [void]$write.GetAwaiter().GetResult()
+    $lengthBytes = [byte[]]::new(4)
+    for ($read = 0; $read -lt 4;) {
+      if ($timer.ElapsedMilliseconds -ge 750) { return }
+      $pending = $pipe.ReadAsync($lengthBytes, $read, 4 - $read, $deadline.Token)
+      if (-not $pending.Wait([Math]::Max(1, 750 - [int]$timer.ElapsedMilliseconds))) { return }
+      $count = $pending.GetAwaiter().GetResult()
+      if ($count -eq 0) { return }
+      $read += $count
+    }
+    $length = [BitConverter]::ToInt32($lengthBytes, 0)
+    if ($length -lt 1 -or $length -gt $MaxLength) { return }
+    $payload = [byte[]]::new($length)
+    for ($read = 0; $read -lt $length;) {
+      if ($timer.ElapsedMilliseconds -ge 750) { return }
+      $pending = $pipe.ReadAsync($payload, $read, $length - $read, $deadline.Token)
+      if (-not $pending.Wait([Math]::Max(1, 750 - [int]$timer.ElapsedMilliseconds))) { return }
+      $count = $pending.GetAwaiter().GetResult()
+      if ($count -eq 0) { return }
+      $read += $count
+    }
+    return ,$payload
+  } catch {
+    # OBS is starting, busy or closed. The viewer will retry.
+  } finally {
+    $pipe.Dispose()
+    $deadline.Dispose()
+  }
 }
 
 function Write-BinaryBytesResponse {
@@ -3746,15 +4357,23 @@ function Rename-ImageGroupFolder {
   if ([string]::IsNullOrWhiteSpace($oldG) -or [string]::IsNullOrWhiteSpace($newG)) { return '{"ok":false,"error":"bad name"}' }
   $oldDir = Join-Path $imagesRoot $oldG
   $newDir = Join-Path $imagesRoot $newG
+  if ([string]::Equals($oldDir, $newDir, [StringComparison]::OrdinalIgnoreCase)) {
+    return ('{"ok":true,"oldFolder":"' + $rootName + '/' + $oldG + '","newFolder":"' + $rootName + '/' + $newG + '"}')
+  }
   try {
     if (Test-Path -LiteralPath $oldDir -PathType Container) {
       if (Test-Path -LiteralPath $newDir) {
+        # A merge handles direct images only. Never remove unprocessed subfolders.
+        if (@(Get-ChildItem -LiteralPath $oldDir -Directory -Force).Count -gt 0) {
+          return '{"ok":false,"error":"source group contains subfolders"}'
+        }
         Get-ChildItem -LiteralPath $oldDir -File | ForEach-Object {
           $t = Join-Path $newDir $_.Name; $b = [System.IO.Path]::GetFileNameWithoutExtension($_.Name); $e = [System.IO.Path]::GetExtension($_.Name); $i = 1
           while (Test-Path -LiteralPath $t) { $t = Join-Path $newDir ($b + '_' + $i + $e); $i++ }
           Move-Item -LiteralPath $_.FullName -Destination $t -Force
         }
-        Remove-Item -LiteralPath $oldDir -Recurse -Force
+        # Remove only an empty source; nested or hidden files must survive.
+        if (@(Get-ChildItem -LiteralPath $oldDir -Force).Count -eq 0) { [IO.Directory]::Delete($oldDir, $false) }
       } else {
         Move-Item -LiteralPath $oldDir -Destination $newDir -Force
       }
@@ -3839,6 +4458,8 @@ $externalLinksRuntime = [ordered]@{
   updatedAt = 0
 }
 
+Initialize-ProgramOutput
+
 # --- Alte Instanzen wegraeumen, damit beim Start immer die neueste Version laeuft ---
 if (-not $EmbeddedHost) { try {
   # Alte Bridge auf Port 18081 beenden (nicht sich selbst) -> Port wird frei.
@@ -3902,6 +4523,8 @@ Write-Host "EmoteRainBridge laeuft auf http://127.0.0.1:$Port/"
 # Lokalen WebSocket-Relay-Proxy starten (fuer HTTPS-Overlays wie ChatRD, die kein
 # ws:// zur LAN-IP duerfen). Best effort - schlaegt es fehl, laeuft der Rest weiter.
 Start-WsRelayProxy
+Initialize-ObsConnection
+Initialize-FreakShowAutostart
 
 # Zusaetzlich auf IPv6-Loopback (::1) lauschen. Grund: "localhost" wird unter Windows
 # oft zuerst ueber IPv6 (::1) aufgeloest; lauscht dort nichts, entsteht beim Twitch-Login
@@ -3938,6 +4561,8 @@ $HeartbeatTimeoutMs = 15000
 $HeartbeatNextCheck = 0
 $OverlaySbConnected = $false   # zuletzt gemeldeter Streamer.bot-Verbindungsstatus des Host-Overlays
 $OverlaySbAt        = 0        # Zeitpunkt der Meldung (fuer "frisch?"-Pruefung)
+$OverlaySbLastConnectedAt = ''
+$OverlaySbLastError = ''
 $OverlayViewportWidth  = 0     # echte CSS-Viewportbreite der Overlay-WebView (DPI/Zoom bereits enthalten)
 $OverlayViewportHeight = 0
 $OverlayDevicePixelRatio = 1.0
@@ -4083,6 +4708,76 @@ while ($true) {
       continue
     }
 
+    # Audio settings API: ordinary playback controls for approved local/LAN clients.
+    # The global IP allowlist still runs before this route. Reuse the OBS control
+    # same-origin/own-host check without widening the administrative settings API.
+    if ($path -eq '/audio-settings') {
+      if (-not (Test-ControlToken -Headers $headers) -or -not (Test-ObsRequestOrigin -Headers $headers)) {
+        Write-HttpResponse -Stream $stream -StatusCode 403 -Reason 'Forbidden' -Body '{"ok":false,"error":"Same-origin audio request required"}'
+        continue
+      }
+      if ($method -ne 'POST') {
+        Write-HttpResponse -Stream $stream -StatusCode 405 -Reason 'Method Not Allowed' -Body '{"ok":false,"error":"Method not allowed"}'
+        continue
+      }
+      try {
+        if ($contentLength -le 0 -or $contentLength -gt 4096) { throw 'Audio settings request exceeds limit' }
+        $incoming = (Read-RequestBody -Reader $reader -Length $contentLength) | ConvertFrom-Json -ErrorAction Stop
+        $audio = Save-ProgramAudioSettings $incoming
+        Write-HttpResponse -Stream $stream -StatusCode 200 -Reason 'OK' -Body ($audio | ConvertTo-Json -Compress)
+      } catch {
+        Write-HttpResponse -Stream $stream -StatusCode 400 -Reason 'Bad Request' -Body '{"ok":false,"error":"Audio settings could not be saved","code":"audio_save_failed"}'
+      }
+      continue
+    }
+    # End audio settings API.
+
+    # Program settings API: changes, backups and local paths are host-only even
+    # when another device has permission to operate ordinary overlay controls.
+    if (@('/program-settings','/program-info','/program-folder','/content-root','/config-backup','/config-restore','/program-update-check') -contains $path) {
+      if(($method -ne 'GET' -or $path -ne '/program-settings') -and -not (Test-ProgramLocalRequest $headers $remoteIp $ControlToken)) {
+        Write-HttpResponse -Stream $stream -StatusCode 403 -Reason 'Forbidden' -Body '{"ok":false,"error":"Local trusted settings request required"}'
+        continue
+      }
+      try {
+        $result=$null
+        if($method -eq 'GET' -and $path -eq '/program-settings'){$result=Read-ProgramSettings}
+        elseif($method -eq 'GET' -and $path -eq '/program-info') {
+          $programRoot=Split-Path -Parent $OverlayExePath;$pending=Get-PendingContentRoot
+          $restart=Test-ProgramContentRootChanged $pending $ContentRoot
+          $result=@{ok=$true;version=$ProgramVersion;programRoot=$programRoot;contentRoot=$ContentRoot;logsRoot=(Join-Path $programRoot 'Logs');pendingContentRoot=$(if($restart){$pending}else{''});requiresRestart=[bool]$restart}
+        }
+        elseif($method -eq 'GET' -and $path -eq '/config-backup'){$result=Get-ProgramBackup}
+        elseif($method -eq 'POST') {
+          if($contentLength -lt 0 -or $contentLength -gt 4194304){throw 'Settings request exceeds 4 MiB'}
+          $incoming=(Read-RequestBody -Reader $reader -Length $contentLength)|ConvertFrom-Json -ErrorAction Stop
+          if($null -eq $incoming){throw 'JSON object required'}
+          switch($path) {
+            '/program-settings' {$result=Save-ProgramSettings $incoming}
+            '/content-root' {Assert-ProgramObject $incoming @('path');$result=Set-ProgramContentRoot ([string]$incoming.path)}
+            '/config-restore' {$result=Restore-ProgramBackup $incoming}
+            '/program-folder' {
+              Assert-ProgramObject $incoming @('kind')
+              $folder=switch([string]$incoming.kind){'content'{$ContentRoot};'logs'{Join-Path (Split-Path -Parent $OverlayExePath) 'Logs'};default{throw 'Unknown folder kind'}}
+              if(-not [IO.Directory]::Exists($folder)){throw 'Folder does not exist'}
+              Start-Process -FilePath 'explorer.exe' -ArgumentList ('"'+$folder+'"') -WindowStyle Normal | Out-Null
+              $result=@{ok=$true}
+            }
+            '/program-update-check' {
+              Assert-ProgramObject $incoming @()
+              if(-not $EmbeddedHost){throw 'Update check requires the FreakShow host'}
+              $files=[ordered]@{};$files[(Join-Path (Split-Path -Parent $OverlayOutputPath) 'program-update-request.json')]=@{id=[guid]::NewGuid().ToString('N');createdAt=(Get-NowMilliseconds)}|ConvertTo-Json -Compress
+              Write-ProgramFilesTransaction $files;$result=@{ok=$true;queued=$true}
+            }
+          }
+        }
+        if($null -eq $result){Write-HttpResponse -Stream $stream -StatusCode 405 -Reason 'Method Not Allowed' -Body '{"ok":false,"error":"Method not allowed"}'}
+        else{Write-HttpResponse -Stream $stream -StatusCode 200 -Reason 'OK' -Body ($result|ConvertTo-Json -Depth 40 -Compress)}
+      }catch{Write-HttpResponse -Stream $stream -StatusCode 400 -Reason 'Bad Request' -Body (@{ok=$false;error=$_.Exception.Message}|ConvertTo-Json -Compress)}
+      continue
+    }
+    # End program settings API.
+
     if ($method -eq 'GET' -and ($path -eq '/' -or $path -eq '/overlay-settings' -or $path -eq '/overlay-settings.html')) {
       Write-SettingsPageResponse -Stream $stream -Path $SettingsPagePath
       continue
@@ -4097,8 +4792,8 @@ while ($true) {
     # erreichbar sein. Der Code ist als EXE-Ressource eingebettet; beim direkten
     # PowerShell-Start wird dieselbe .sb-Datei aus dem Projekt-Root geladen.
     if ($method -eq 'GET' -and $path -eq '/chat-import-code') {
-      if ([string]::IsNullOrWhiteSpace($ChatImportCode)) {
-        Write-HttpResponse -Stream $stream -StatusCode 404 -Reason 'Not Found' -Body 'chat import unavailable' -ContentType 'text/plain'
+      if (!$StreamerBotImportComplete) {
+        Write-HttpResponse -Stream $stream -StatusCode 503 -Reason 'Service Unavailable' -Body 'Complete FreakShow import unavailable. Update FreakShow program files.' -ContentType 'text/plain'
       } else {
         Write-HttpResponse -Stream $stream -StatusCode 200 -Reason 'OK' -Body $ChatImportCode -ContentType 'text/plain'
       }
@@ -4132,23 +4827,18 @@ while ($true) {
         $abs = [System.IO.Path]::GetFullPath((Join-Path $contentRoot ($rel.Replace('/', $sep))))
         # SICHERHEIT: Ziel MUSS strikt innerhalb von Content liegen - sonst nichts loeschen.
         if (-not $abs.StartsWith($contentRoot + $sep, [System.StringComparison]::OrdinalIgnoreCase)) { throw 'ausserhalb Content' }
-        $folder = Split-Path -Parent $abs
-        $relFolder = $folder.Substring($contentRoot.Length).Trim($sep).Trim('/')
-        $segs = @($relFolder -split '[\\/]+' | Where-Object { $_ })
         $fileOnly = ($incoming -and $incoming.fileOnly -eq $true)
         $deletedWhat = 'nichts'
-        # Explizite Einzeldatei-Loeschung fuer Hintergruende (auch in notes/backgrounds/).
-        # So kann die Video-Logik niemals versehentlich den ganzen Notes-Ordner entfernen.
-        if ($fileOnly) {
-          if (Test-Path -LiteralPath $abs -PathType Leaf) { Remove-Item -LiteralPath $abs -Force; $deletedWhat = 'file' }
+        # A path's depth does not prove that its parent belongs to one effect.
+        # Validate both named files before deleting either; preserve neighboring content.
+        $targets = @($abs)
+        if (-not $fileOnly -and -not [string]::IsNullOrWhiteSpace([string]$incoming.videoPath)) {
+          $videoAbs = [IO.Path]::GetFullPath((Join-Path $contentRoot (([string]$incoming.videoPath).Replace('/', $sep))))
+          if (-not $videoAbs.StartsWith($contentRoot + $sep, [StringComparison]::OrdinalIgnoreCase)) { throw 'ausserhalb Content' }
+          if ($videoAbs -ine $abs) { $targets += $videoAbs }
         }
-        # Effekt-Video liegt in Content\<Gruppe>\<Video>\ (>=2 Ebenen tief) -> ganzen Video-Ordner loeschen.
-        # Nie Content selbst oder einen Gruppen-Ordner (1 Ebene) loeschen.
-        elseif ($segs.Count -ge 2 -and $folder.StartsWith($contentRoot + $sep, [System.StringComparison]::OrdinalIgnoreCase)) {
-          if (Test-Path -LiteralPath $folder -PathType Container) { Remove-Item -LiteralPath $folder -Recurse -Force; $deletedWhat = 'folder' }
-        } else {
-          # Sonst (z.B. uploads\x.mp4) nur die einzelne Datei loeschen, nicht den Ordner.
-          if (Test-Path -LiteralPath $abs -PathType Leaf) { Remove-Item -LiteralPath $abs -Force; $deletedWhat = 'file' }
+        foreach ($target in $targets) {
+          if (Test-Path -LiteralPath $target -PathType Leaf) { Remove-Item -LiteralPath $target -Force; $deletedWhat = 'file' }
         }
         Write-HttpResponse -Stream $stream -StatusCode 200 -Reason 'OK' -Body ('{"ok":true,"deleted":"' + $deletedWhat + '"}')
       } catch {
@@ -4282,6 +4972,77 @@ while ($true) {
       continue
     }
 
+    if ($path.StartsWith('/obs/', [StringComparison]::Ordinal) -and $path -notmatch '^/obs/frame/') {
+      if (-not (Test-ObsRequestOrigin $headers)) {
+        Write-HttpResponse -Stream $stream -StatusCode 403 -Reason 'Forbidden' -Body '{"error":"Same-origin OBS request required"}'
+        continue
+      }
+      try {
+        $obsResult = $null
+        if ($method -eq 'GET' -and $path -eq '/obs/status') {
+          if ($script:ObsConnectionError) { throw 'OBS connection unavailable' }
+          $obsPublicStatus = $script:ObsConnection.GetStatusJson() | ConvertFrom-Json
+          $obsPublicStatus | Add-Member -NotePropertyName mode -NotePropertyValue $(if ([IO.File]::Exists((Get-ObsConnectionPath))) { 'configured' } else { 'legacy' })
+          if (-not $obsPublicStatus.configured -and $obsPublicStatus.mode -eq 'configured') { $obsPublicStatus.mode = 'disabled' }
+          $obsResult = $obsPublicStatus | ConvertTo-Json -Depth 5 -Compress
+        } elseif ($method -eq 'POST' -and $path -eq '/obs/connection') {
+          if ($contentLength -le 0 -or $contentLength -gt 8192) { throw 'Invalid OBS configuration size' }
+          $obsBody = Read-RequestBody -Reader $reader -Length $contentLength
+          $obsResult = Set-ObsConnectionConfig ($obsBody | ConvertFrom-Json -ErrorAction Stop)
+        } elseif ($method -eq 'GET' -and $path -eq '/obs/session') {
+          if ($script:ObsConnectionError) { throw 'OBS connection unavailable' }
+          if ($script:ObsConnection.Configured) {
+            if ($rawUrl -notmatch '^/obs/session\?scene=([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$') { throw 'Invalid scene UUID' }
+            $obsScene = $Matches[1].ToLowerInvariant()
+            $obsOrigin = ([Uri]('http://' + $headers['host'])).GetLeftPart([UriPartial]::Authority)
+            $obsResult = $script:ObsConnection.GetSessionJson($obsScene, $obsOrigin, $remoteIp)
+          } elseif (-not [IO.File]::Exists((Get-ObsConnectionPath))) {
+            $obsResult = '{"protocol":1}'
+          } else { throw 'OBS connection disabled' }
+        } elseif ($method -eq 'GET' -and $path -eq '/obs/scenes' -and ($script:ObsConnection.Configured -or $script:ObsConnectionError -or [IO.File]::Exists((Get-ObsConnectionPath)))) {
+          if ($script:ObsConnectionError -or -not $script:ObsConnection.Configured) { throw 'OBS connection unavailable' }
+          $obsResult = $script:ObsConnection.GetScenesJson()
+        }
+        if ($null -ne $obsResult) {
+          Write-HttpResponse -Stream $stream -StatusCode 200 -Reason 'OK' -Body $obsResult
+          continue
+        }
+      } catch {
+        $code = if ($method -eq 'POST') { 400 } else { 503 }
+        Write-HttpResponse -Stream $stream -StatusCode $code -Reason 'OBS unavailable' -Body '{"error":"OBS connection unavailable or invalid configuration"}'
+        continue
+      }
+    }
+
+    if ($method -eq 'GET' -and $path.StartsWith('/obs/', [StringComparison]::Ordinal)) {
+      $localObsHost = '^(127\.0\.0\.1|localhost|\[::1\]):' + $Port + '$'
+      if (($remoteIp -replace '^::ffff:', '') -notin @('127.0.0.1', '::1') -or
+          $headers['host'] -notmatch $localObsHost -or
+          ($headers.ContainsKey('sec-fetch-site') -and $headers['sec-fetch-site'] -notin @('same-origin', 'none')) -or
+          ($headers.ContainsKey('origin') -and $headers['origin'] -notmatch ('^http://' + $localObsHost.Substring(1)))) {
+        Write-HttpResponse -Stream $stream -StatusCode 403 -Reason 'Forbidden' -Body '{"error":"OBS scenes are available locally only"}'
+        continue
+      }
+      if ($path -eq '/obs/scenes') {
+        $payload = Read-ObsPluginPayload -Command 'LIST' -MaxLength (256 * 1024)
+        if ($payload) {
+          Write-HttpResponse -Stream $stream -StatusCode 200 -Reason 'OK' -Body ([Text.Encoding]::UTF8.GetString($payload))
+          continue
+        }
+      } elseif ($path -match '^/obs/frame/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.png$') {
+        $payload = Read-ObsPluginPayload -Command ('FRAME ' + $Matches[1].ToLowerInvariant()) -MaxLength (2 * 1024 * 1024 + 16384)
+        if ($payload -and $payload.Length -ge 8 -and [BitConverter]::ToString($payload, 0, 8) -eq '89-50-4E-47-0D-0A-1A-0A') {
+          Write-BinaryBytesResponse -Stream $stream -BodyBytes $payload -ContentType 'image/png'
+          continue
+        }
+      } else {
+        Write-HttpResponse -Stream $stream -StatusCode 404 -Reason 'Not Found' -Body '{"error":"unknown OBS endpoint"}'
+        continue
+      }
+      Write-HttpResponse -Stream $stream -StatusCode 503 -Reason 'Service Unavailable' -Body '{"error":"OBS scene service unavailable"}'
+      continue
+    }
+
     if ($method -eq 'GET' -and ($path -eq '/external-links' -or $path -eq '/overlay/external-links')) {
       Write-HttpResponse -Stream $stream -StatusCode 200 -Reason 'OK' -Body (Read-ExternalLinksJson)
       continue
@@ -4402,6 +5163,49 @@ while ($true) {
       continue
     }
 
+    if ($method -eq 'GET' -and $path -eq '/audio-output-device') {
+      Write-HttpResponse -Stream $stream -StatusCode 200 -Reason 'OK' -Body (Get-AudioOutputJson)
+      continue
+    }
+
+    if ($method -eq 'POST' -and $path -eq '/audio-output-device/discover') {
+      if (($remoteIp -replace '^::ffff:', '') -notin @('127.0.0.1', '::1') -or
+          $headers['origin'] -notmatch ('^http://(127\.0\.0\.1|localhost|\[::1\]):' + $Port + '$')) {
+        Write-HttpResponse -Stream $stream -StatusCode 403 -Reason 'Forbidden' -Body '{"error":"local FreakShow settings required"}'
+        continue
+      }
+      $now = Get-NowMilliseconds
+      if ($now -ge $script:AudioDiscoveryUntil) {
+        $script:AudioDiscoveryRequest = [Guid]::NewGuid().ToString('N')
+        $script:AudioDiscoveryUntil = $now + 20000
+      }
+      Write-HttpResponse -Stream $stream -StatusCode 200 -Reason 'OK' -Body (Get-AudioOutputJson)
+      continue
+    }
+
+    if ($method -eq 'POST' -and $path -eq '/audio-output-device') {
+      try {
+        if ($contentLength -lt 1 -or $contentLength -gt 2048) { throw 'invalid request size' }
+        $body = Read-RequestBody -Reader $reader -Length $contentLength
+        $incoming = $body | ConvertFrom-Json -ErrorAction Stop
+        $id = $incoming.deviceId
+        if ($id -isnot [string] -or $id.Length -gt 256) { throw 'invalid device ID' }
+        if ($id -and (-not $script:AudioOutputStatus -or
+            (Get-NowMilliseconds) - $script:AudioOutputStatus.updatedAt -gt 10000 -or
+            $id -notin $script:AudioOutputStatus.devices.id)) {
+          Write-HttpResponse -Stream $stream -StatusCode 409 -Reason 'Conflict' -Body '{"ok":false,"error":"audio device unavailable"}'
+          continue
+        }
+        $pending = "$AudioOutputPath.tmp"
+        @{ deviceId = $id } | ConvertTo-Json -Compress | Set-Content -LiteralPath $pending -Encoding UTF8 -ErrorAction Stop
+        Move-Item -LiteralPath $pending -Destination $AudioOutputPath -Force -ErrorAction Stop
+        Write-HttpResponse -Stream $stream -StatusCode 200 -Reason 'OK' -Body (Get-AudioOutputJson)
+      } catch {
+        Write-HttpResponse -Stream $stream -StatusCode 400 -Reason 'Bad Request' -Body '{"ok":false,"error":"audio output could not be saved"}'
+      }
+      continue
+    }
+
     if ($method -eq 'GET' -and ($path -eq '/autostart' -or $path -eq '/overlay/autostart')) {
       Write-HttpResponse -Stream $stream -StatusCode 200 -Reason 'OK' -Body (Build-AutostartJson)
       continue
@@ -4414,7 +5218,8 @@ while ($true) {
       # SB-Verbindungsstatus des Host-Overlays merken (fuer /host-status auf jedem PC).
       try {
         $hb = if ([string]::IsNullOrWhiteSpace($hbBody)) { $null } else { $hbBody | ConvertFrom-Json -ErrorAction Stop }
-        if ($null -ne $hb -and $null -ne $hb.sbConnected) { $OverlaySbConnected = [bool]$hb.sbConnected; $OverlaySbAt = $OverlayBeatLast }
+        if ($hb -and ($remoteIp -replace '^::ffff:', '') -in @('127.0.0.1', '::1')) { Update-AudioOutputStatus $hb.audioOutput }
+        if ($null -ne $hb -and $hb.sbConnected -is [bool]) { Update-ProgramConnectionStatus $hb.sbConnected $OverlayBeatLast }
         if ($null -ne $hb -and $null -ne $hb.viewportWidth) {
           $vw = 0
           if ([int]::TryParse(([string]$hb.viewportWidth), [ref]$vw) -and $vw -ge 100 -and $vw -le 20000) { $OverlayViewportWidth = $vw }
@@ -4437,8 +5242,9 @@ while ($true) {
       $age = if ($OverlaySbAt -gt 0) { [int64]($nowMs - $OverlaySbAt) } else { -1 }
       $fresh = ($OverlaySbAt -gt 0 -and $age -ge 0 -and $age -lt $HeartbeatTimeoutMs)   # Overlay meldet sich noch?
       $conn = ($fresh -and $OverlaySbConnected)
+      if(-not $fresh -and $OverlaySbConnected -and $OverlaySbLastConnectedAt){$OverlaySbLastError='Overlay heartbeat timed out'}
       $dprJson = $OverlayDevicePixelRatio.ToString([Globalization.CultureInfo]::InvariantCulture)
-      Write-HttpResponse -Stream $stream -StatusCode 200 -Reason 'OK' -Body ('{"ok":true,"overlayRunning":' + $(if ($fresh) { 'true' } else { 'false' }) + ',"sbConnected":' + $(if ($conn) { 'true' } else { 'false' }) + ',"ageMs":' + $age + ',"viewportWidth":' + $OverlayViewportWidth + ',"viewportHeight":' + $OverlayViewportHeight + ',"devicePixelRatio":' + $dprJson + '}')
+      Write-HttpResponse -Stream $stream -StatusCode 200 -Reason 'OK' -Body ('{"ok":true,"overlayRunning":' + $(if ($fresh) { 'true' } else { 'false' }) + ',"sbConnected":' + $(if ($conn) { 'true' } else { 'false' }) + ',"lastConnectedAt":"' + (Escape-JsonString $OverlaySbLastConnectedAt) + '","lastError":"' + (Escape-JsonString $OverlaySbLastError) + '","ageMs":' + $age + ',"viewportWidth":' + $OverlayViewportWidth + ',"viewportHeight":' + $OverlayViewportHeight + ',"devicePixelRatio":' + $dprJson + '}')
       continue
     }
 
@@ -4741,9 +5547,14 @@ while ($true) {
       $body = Read-RequestBody -Reader $reader -Length $contentLength
       try {
         $incoming = if ([string]::IsNullOrWhiteSpace($body)) { $null } else { $body | ConvertFrom-Json -ErrorAction Stop }
-        Write-HttpResponse -Stream $stream -StatusCode 200 -Reason 'OK' -Body (Write-ImageOverlaysJson $incoming)
       } catch {
         Write-HttpResponse -Stream $stream -StatusCode 400 -Reason 'Bad Request' -Body '{"ok":false,"error":"invalid json"}'
+        continue
+      }
+      try {
+        Write-HttpResponse -Stream $stream -StatusCode 200 -Reason 'OK' -Body (Write-ImageOverlaysJson $incoming)
+      } catch {
+        Write-HttpResponse -Stream $stream -StatusCode 500 -Reason 'Internal Server Error' -Body '{"ok":false,"error":"image settings could not be saved"}'
       }
       continue
     }
@@ -4978,3 +5789,4 @@ while ($true) {
     if ($client) { $client.Close() }
   }
 }
+if ($script:ObsConnection) { $script:ObsConnection.Dispose() }

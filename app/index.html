@@ -50,10 +50,12 @@
          async: darf den Overlay-Start NIE blockieren (z. B. wenn nach einem
          PC-Neustart das Internet noch nicht bereit ist). -->
     <script src="https://cdn.jsdelivr.net/npm/gsap@3.12.5/dist/gsap.min.js" async></script>
+    <script src="/app/media-master-audio.js?v=20261202-settings1"></script>
     <script src="/app/overlay-config.js?v=20260618-hardoff"></script>
     <!-- Streamer.bot-Client LOKAL: Verbindung zum Streamer.bot-PC ist reines LAN
          und darf nicht vom Internet (CDN) abhaengen. -->
     <script src="/app/streamerbot-client.js?v=20260704-local1"></script>
+    <script src="/app/overlay-streamerbot-connection.js"></script>
     <!-- Instanz-Waechter: nur EINE Overlay-Instanz darf Ton ausgeben (kein Echo). -->
     <script src="/app/overlay-instance-guard.js?v=20260704-guard1"></script>
     <!-- App-Ausnahmen: Overlay aus, solange eine gewaehlte App im Vordergrund ist. -->
@@ -68,6 +70,7 @@
             var queuedListeners = [];
             var queuedSubscriptions = [];
             var queuedClient = {
+                kappiManaged: true,
                 on: function (eventName, handler) {
                     if (typeof handler === 'function') {
                         queuedListeners.push({ eventName: eventName, handler: handler });
@@ -157,85 +160,31 @@
          nicht bereites Internet nach dem PC-Neustart nichts dauerhaft blockiert. -->
     <script>
         (function () {
-            var connectionWatchTimer = null;
-            var recoveryInFlight = false;
-            var disconnectedSince = 0;
-            var WATCH_INTERVAL_MS = 4000;
-            var RECOVERY_AFTER_MS = 8000;
-            var CONNECTING_STALE_MS = 15000;
-
-            // Die Streamer.bot-Bibliothek verbindet sich normalerweise selbst neu.
-            // Beim sehr fruehen Windows-Autostart kann der erste LAN-Versuch aber
-            // ohne verwertbares close-Ereignis haengen bleiben. Dieser unabhaengige
-            // Waechter greift nur ein, wenn der Socket wirklich laenger getrennt ist.
-            function startConnectionWatch(client) {
-                if (connectionWatchTimer) clearInterval(connectionWatchTimer);
-                disconnectedSince = Date.now();
-
-                function watchConnection() {
-                    if (!client || window.client !== client || typeof client.connect !== 'function') return;
-                    var socket = client.socket;
-                    var state = socket ? socket.readyState : 3;
-                    var now = Date.now();
-
-                    if (state === 1) {
-                        disconnectedSince = 0;
-                        recoveryInFlight = false;
-                        return;
-                    }
-                    if (!disconnectedSince) disconnectedSince = now;
-                    if (recoveryInFlight || state === 2) return;
-                    if (state === 0 && now - disconnectedSince < CONNECTING_STALE_MS) return;
-                    if (now - disconnectedSince < RECOVERY_AFTER_MS) return;
-
-                    recoveryInFlight = true;
-                    console.warn('[Kappi Overlay] Streamer.bot weiterhin getrennt; erneuter LAN-Verbindungsversuch.');
-                    Promise.resolve(client.connect(8000)).then(function () {
-                        console.log('[Kappi Overlay] Streamer.bot-Wiederverbindung erfolgreich.');
-                    }, function (err) {
-                        console.warn('[Kappi Overlay] Streamer.bot noch nicht erreichbar; Waechter versucht es erneut.', err);
-                    }).then(function () {
-                        recoveryInFlight = false;
-                        if (!client.socket || client.socket.readyState !== 1) disconnectedSince = Date.now();
-                    });
-                }
-
-                connectionWatchTimer = setInterval(watchConnection, WATCH_INTERVAL_MS);
-                setTimeout(watchConnection, WATCH_INTERVAL_MS);
-            }
-
             function createClient(overlayConfig) {
+                var query = new URLSearchParams(window.location.search);
+                var relay = window.location.protocol === 'http:' && window.location.port === '18081' &&
+                    ['127.0.0.1', 'localhost', '[::1]'].includes(window.location.hostname) &&
+                    !query.has('host') && !query.has('port');
                 var streamerBotClient = new StreamerbotClient({
-                    host: overlayConfig.host,
-                    port: overlayConfig.port,
-                    autoReconnect: true,
-                    retries: -1,
+                    host: relay ? '127.0.0.1' : overlayConfig.host,
+                    port: relay ? 18082 : overlayConfig.port,
+                    immediate: false,
+                    autoReconnect: false,
                     subscribe: {
                         General: ['Custom'],
                         Twitch: ['ChatMessage', 'RewardRedemption'],
                         YouTube: ['Message'],
                         Kick: ['ChatMessage']
                     },
-                    onConnect: function () {
-                        disconnectedSince = 0;
-                        recoveryInFlight = false;
-                        console.log('[Kappi Overlay] Streamer.bot verbunden.');
-                    },
-                    onDisconnect: function () {
-                        if (!disconnectedSince) disconnectedSince = Date.now();
-                        console.warn('[Kappi Overlay] Streamer.bot getrennt; automatische Wiederverbindung bleibt aktiv.');
-                    },
                     onData: function (payload) {
                         window.__KAPPI_LAST_STREAMERBOT_PAYLOAD__ = payload;
                         console.log('[Kappi Overlay Event]', payload);
-                        if (window.kappiEmoteRain && typeof window.kappiEmoteRain.handlePayload === 'function') {
-                            window.kappiEmoteRain.handlePayload(payload, 'window.client onData');
-                        }
                     }
                 });
+                var startConnection = window.KappiStreamerBotConnection.prepare(streamerBotClient);
                 window.__KAPPI_ATTACH_STREAMERBOT_CLIENT__(streamerBotClient);
-                startConnectionWatch(streamerBotClient);
-                console.log('[Kappi Overlay] Streamer.bot client gestartet (' + overlayConfig.host + ':' + overlayConfig.port + ')');
+                startConnection();
+                console.log('[Kappi Overlay] Streamer.bot-Client gestartet.');
             }
 
             // Nur EIN Client. Der Notfallpfad unten laedt das Skript mit
@@ -293,11 +242,12 @@
 
     <script src="/app/video-overlay-manager.js?v=20260805-video-output-targets"></script>
     <script src="/app/game-control-trigger.js?v=20260719-status-image1"></script>
-    <script src="/app/emote-rain-anim.js?v=20260710-shapes2"></script>
-    <script src="/app/emote-rain-user.js?v=20260727-standard"></script>
+    <script src="/app/emote-rain-anim.js?v=20261202-avatar-sync1"></script>
+    <script src="/app/emote-rain-user.js?v=20261202-avatar-sync1"></script>
     <script src="/app/overlay-layers.js?v=20260710-endgame"></script>
     <script src="/app/overlay-images.js?v=20260804-perelement"></script>
-    <script src="/app/overlay-heartbeat.js?v=20260716-viewport1"></script>
+    <script src="/app/overlay-audio-output.js"></script>
+    <script src="/app/overlay-heartbeat.js?v=audio-output1"></script>
 
     <!-- Deine vorhandenen Module -->
     <script type="module" src="/app/splat-channel-reward.js"></script>

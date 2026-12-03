@@ -1,0 +1,90 @@
+﻿<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>FreakShow OBS</title>
+  <script src="/app/obs-scene-fps.js"></script>
+  <script src="/app/obs-live-view.js"></script>
+  <style>
+    html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; background: transparent; }
+    img, canvas { display: block; width: 100%; height: 100%; object-fit: contain; }
+    [hidden] { display: none; }
+  </style>
+</head>
+<body>
+  <img id="scene" alt="" hidden>
+  <canvas id="scene-live" hidden></canvas>
+  <script>
+    (function () {
+      'use strict';
+      var id = new URLSearchParams(location.search).get('scene');
+      if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id || '')) return;
+      var image = document.getElementById('scene');
+      var frameUrl = '/obs/frame/' + id + '.png';
+      var current = '';
+      var lastFrame = 0;
+      var meter = window.FreakShowObsFps && window.FreakShowObsFps.createMeter();
+      var lastReport = -Infinity;
+      function reportFps(force) {
+        if (!meter || window.parent === window) return;
+        var now = performance.now();
+        if (!force && now - lastReport < 750) return;
+        lastReport = now;
+        var value = document.visibilityState === 'hidden' ? { fps: 0, state: 'paused' } : meter.sample();
+        window.parent.postMessage({ type: 'freakshow-obs-fps', scene: id.toLowerCase(), fps: value.fps, state: value.state }, location.origin);
+      }
+      document.addEventListener('visibilitychange', function () { if (meter) meter.reset(); reportFps(true); });
+
+      async function update() {
+        var delay = 1000;
+        if (document.visibilityState !== 'hidden') {
+          try {
+            var result = await fetch(frameUrl, { cache: 'no-store', signal: AbortSignal.timeout(1000) });
+            if (!result.ok) throw new Error(result.status);
+            var next = URL.createObjectURL(await result.blob());
+            var frame = new Image();
+            try {
+              frame.src = next;
+              await frame.decode();
+              if (current) URL.revokeObjectURL(current);
+              current = next;
+              image.src = current;
+              image.hidden = false;
+              lastFrame = Date.now();
+              if (meter) meter.frame();
+              reportFps(false);
+              delay = 125;
+            } catch (error) {
+              URL.revokeObjectURL(next);
+            }
+          } catch (error) {
+            if (Date.now() - lastFrame > 2000) image.hidden = true;
+          }
+        }
+        reportFps(false);
+        window.setTimeout(update, delay);
+      }
+      var liveCanvas = document.getElementById('scene-live');
+      var legacyStarted = false;
+      if (window.FreakShowObsLive) window.FreakShowObsLive.start({
+        canvas: liveCanvas,
+        scene: id,
+        onFrame: function () {
+          liveCanvas.hidden = false;
+          image.hidden = true;
+          if (meter) meter.frame();
+          reportFps(false);
+        },
+        onState: function (state) {
+          if (state !== 'live' && meter) meter.reset();
+          if (state === 'legacy' && !legacyStarted) { legacyStarted = true; update(); }
+          reportFps(true);
+        }
+      });
+      var reporting = window.setInterval(function () { reportFps(false); }, 750);
+      window.addEventListener('pagehide', function () { window.clearInterval(reporting); });
+    })();
+  </script>
+</body>
+</html>

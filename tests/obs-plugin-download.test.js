@@ -1,0 +1,10 @@
+'use strict';
+const assert=require('node:assert/strict'),fs=require('node:fs'),crypto=require('node:crypto'),path=require('node:path');
+const root=path.join(__dirname,'..'),ui=require('../app/obs-connection-ui.js');
+const meta=JSON.parse(fs.readFileSync(path.join(root,'app/obs-plugin-package.json'),'utf8'));
+assert.equal(ui.validatePackage(meta).pluginVersion,'2.1.0');
+for(const bad of [{...meta,filename:'../unsafe.zip'},{...meta,sha256:'bad'},{...meta,size:1},{...meta,asset:'https://example.invalid/plugin.zip'}])assert.throws(()=>ui.validatePackage(bad));
+const zip=fs.readFileSync(path.join(root,'app/obs-plugin-package.zip'));
+assert.equal(zip.length,meta.size);assert.equal(crypto.createHash('sha256').update(zip).digest('hex'),meta.sha256);
+for(const lang of ['de','en','es'])for(const key of ['pluginDownload','pluginInstall','pluginTransfer','pluginClose','pluginCopy','pluginStart','pluginFailed','pluginUnavailable'])assert.ok(ui.words[lang][key],lang+' '+key);
+console.log('OBS plugin download: bundled ZIP integrity, manifest bounds/path and DE/EN/ES labels passed');

@@ -15,6 +15,7 @@ bin/
 
 # --- WebView2-Profil / Browser-Cache (ephemer, groß) ---
 WebView2UserData/
+WebView2Satellite-*/
 
 # --- Logs ---
 Logs/
@@ -22,6 +23,17 @@ Logs/
 Updates/
 .update-test/
 release-output/
+/release-output-*/
+/.serena/
+/AUFTRAEGE.md
+/PRUEFBERICHT-*.md
+/docs/superpowers/
+/docs/chat-planung-*/
+/docs/CHAT-PLANUNG-*.md
+/docs/GRUNDEINSTELLUNGEN-*.md
+/docs/OBS-FPS-*.md
+/docs/UI-PRUEFUNG-*.md
+/obs-plugin/BUILD-NACHWEIS.md
 runtime/AutoHotkey/
 
 # --- Persönliche Nutzerdaten & Laufzeit-Zustand ---

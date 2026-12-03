@@ -1,4 +1,4 @@
-FreakShow – Streaming-Overlay-Host (Stand: 12.07.2026)
+FreakShow – Streaming-Overlay-Host (Stand: 03.12.2026)
 ===========================================================
 
 FreakShow.exe ist ein eigenstaendiger Overlay-Host: WebView2-Overlay-Fenster,
@@ -17,7 +17,7 @@ Ordnerstruktur
   FreakShow.exe            Host (Host.cs, EmbeddedBridge.ps1 als Ressource)
   FreakShowUpdater.exe     Sicherer Austausch nach dem Beenden + Rollback
   app\                     Anwendung: index.html (Overlay), websocket-diagnose.html
-                           (Einstellungsseite) + 16 Overlay-JS-Module
+                           (Einstellungsseite) + weitere Overlay-JS-Module
   Content\                 Nur Medien: images\, backgrounds\, media\videos\
                            (Video-Effekte: <Gruppe>\<Effekt>\<Effekt>.js/.webm/.json),
                            uploads\ (html-overlays\ nur optional fuer eigene lokale Seiten)

@@ -14,7 +14,7 @@
   var SELECTORS = {
     // Endgame-Speckzettel: hatte einen festen Riesen-z-index (2147483000). Das !important
     // hier zieht ihn ins Ebenen-System, damit er einsortiert werden kann.
-    endgame: '#kappi-cheatsheet',
+    endgame: '#kappi-cheatsheet-layer',
     images: '#kappi-image-overlays',
     overlays: '#kappi-external-overlay-layer, #kappi-giphy-sb-layer',
     // WICHTIG: auch die AKTUELLE Emote-Rain-Engine (emote-rain-anim.js -> .kappi-ra-*)

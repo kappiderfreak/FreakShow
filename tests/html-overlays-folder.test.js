@@ -12,7 +12,7 @@ const settings = read('app/websocket-diagnose.html');
 
 assert(host.includes('EnsureHtmlOverlayFolder(contentRoot)'), 'Host must prepare Content/html-overlays on every start');
 assert(host.includes('WriteEmbeddedResourceIfMissing'), 'Host must restore the neutral help files for update users');
-assert(host.includes('return Normalize(Path.Combine(baseDir, "Content"), baseDir);'), 'First start must support a missing Content folder');
+// Folder resolution, including a missing Content directory, is exercised at runtime in autostart.test.ps1.
 assert(build.includes('FreakShow.HtmlOverlays.Readme'), 'README must be embedded in FreakShow.exe');
 assert(build.includes('FreakShow.HtmlOverlays.LinkTemplate'), 'URL template must be embedded in FreakShow.exe');
 assert(packager.includes("'Content\\html-overlays'"), 'Full package must contain the HTML overlay starter folder');

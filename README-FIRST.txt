@@ -1,7 +1,7 @@
-FreakShow 1.5.3
+FreakShow 1.6.10
 ===============
 
-Diese Veroeffentlichung enthaelt den Funktionsstand 1.5.3.
+Diese Veroeffentlichung enthaelt den aktuellen Funktionsstand.
 Eine vollstaendige Aenderungsliste steht in CHANGELOG.md.
 
 DEUTSCH
@@ -69,7 +69,7 @@ Requirements:
 - Streamer.bot is only required for triggers, chat and rewards
 
 Important:
-- Run one instance only. Ports 18081 and 18082 must be available.
+- Run one instance only. Ports 18081 and 18082 must be available; OBS video relay uses 18083.
 - This package contains no personal media, IP allow-list, credentials, notes or
   saved Streamer.bot connection details.
 - Windows SmartScreen may warn about an unsigned EXE on first run.

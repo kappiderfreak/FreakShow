@@ -1,0 +1,10 @@
+'use strict';
+const assert=require('node:assert/strict'),api=require('../app/position-overview.js'),monitor={width:1000,height:500};
+const note={x:10,y:20,width:24,height:0,contentScale:150,text:'keep',fontSize:18};
+assert.deepEqual(api.readArea('note',note,monitor),{x:100,y:100,width:360,height:90});
+assert.equal(api.patch('note',note,{x:200,y:120,width:360,height:90},monitor).height,0,'move keeps automatic height');
+assert.equal(api.patch('note',note,{x:200,y:120,width:360,height:90},monitor,true).height,12,'explicit size copy can fix automatic height');
+const entries=[{key:'image:a',kind:'image',area:{x:10,y:20,width:300,height:150}},{key:'video:b',kind:'video',area:{x:80,y:90,width:200,height:100}},{key:'note:c',kind:'note',autoHeight:true,area:{x:20,y:10,width:100,height:90}}];
+const session=api.createSession(entries,monitor);session.copyFrom('video:b','image:a',false);assert.deepEqual(session.area('video:b'),{x:10,y:20,width:200,height:100});session.copyFrom('video:b','image:a',true);assert.deepEqual(session.area('video:b'),session.area('image:a'));
+session.copyFrom('note:c','image:a',true);assert.equal(session.changes().find(e=>e.key==='note:c').forceFixed,true);assert.equal(session.copyFrom('image:a','note:c',true),false,'unknown automatic height is not a size source');
+console.log('position-copy: cross-media XY/size transfer and automatic note height preservation OK');

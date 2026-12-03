@@ -355,6 +355,7 @@
   }
 
   function startRawSocket() {
+    if (window.client && window.client.kappiManaged) return;
     getConnection();
     if (state.rawSocket && state.rawSocket.readyState <= WebSocket.OPEN) return;
 

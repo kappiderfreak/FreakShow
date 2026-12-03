@@ -854,6 +854,7 @@
   }
 
   function connectRaw(force) {
+    if (window.client && window.client.kappiManaged) return;
     refreshSharedConfig();
 
     if (!force && state.rawSocket && (state.rawSocket.readyState === 0 || state.rawSocket.readyState === 1)) {
@@ -951,6 +952,11 @@
 
   function ensureClientSubscription() {
     if (!window.client || typeof window.client.subscribe !== 'function') return false;
+    if (window.client.kappiManaged) {
+      state.clientSubscribeRequested = true;
+      state.clientSubscribeOk = window.client.kappiConnected === true;
+      return state.clientSubscribeOk;
+    }
     if (state.clientSubscribeRequested && state.clientSubscribeOk) return true;
 
     state.clientSubscribeRequested = true;

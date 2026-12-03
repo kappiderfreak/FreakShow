@@ -26,4 +26,12 @@ Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.test.js' -File |
     if ($LASTEXITCODE -ne 0) { throw "Test fehlgeschlagen: $($_.Name)" }
   }
 
+Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.test.ps1' -File |
+  Sort-Object Name |
+  ForEach-Object {
+    # Isolate test doubles and compiled fixtures from the runner and other tests.
+    & (Get-Process -Id $PID).Path -NoProfile -File $_.FullName
+    if ($LASTEXITCODE -ne 0) { throw "Test fehlgeschlagen: $($_.Name)" }
+  }
+
 Write-Host 'Alle FreakShow-Tests: OK'

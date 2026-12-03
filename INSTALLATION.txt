@@ -1,0 +1,40 @@
+FreakShow - Installation mit Administratorrechten
+================================================
+
+1. Das Setup-ZIP in einen normalen Ordner entpacken.
+2. FreakShow-Setup-1.6.10.exe starten und die Windows-Abfrage bestaetigen.
+3. Den Installationsordner waehlen. Fuer ein Update den bisherigen echten
+   Programmordner verwenden. Verzeichnisverknuepfungen werden abgelehnt.
+4. "Autostart fuer diesen Windows-Benutzer einrichten" nach Wunsch aktivieren.
+5. "Installieren" anklicken. Ein laufendes FreakShow zuerst beenden.
+6. FreakShow.exe aus dem Installationsordner starten. Die Steuerungsseite ist
+   http://127.0.0.1:18081/ und auch ueber das Tray-Symbol erreichbar.
+
+Der Autostart verwendet eine Windows-Aufgabe mit hoechsten Rechten bei der
+Anmeldung des installierenden Benutzers. Ein Windows-Konto mit
+Administratorrechten ist dafuer vorgesehen. Die Installation nicht mit den
+Zugangsdaten eines anderen Benutzers ausfuehren, wenn FreakShow beim eigenen
+Benutzer starten soll. Es wird kein Kennwort gespeichert. Das Overlay braucht
+eine angemeldete Desktop-Sitzung und startet nicht als Windows-Dienst.
+
+Das Setup startet keine Installation im Hintergrund und beendet keine
+laufenden Programme. Kopierfehler werden zurueckgerollt. Ein Fehler beim
+Einrichten des Autostarts wird gesondert angezeigt. Das Programm bleibt dann
+installiert und der Autostart kann in FreakShow unter Einstellungen -> Extras
+erneut aktiviert werden. Ein nicht aktiviertes Setup-Kaestchen laesst einen
+schon vorhandenen Autostart unveraendert. Zum Ausschalten den Schalter in
+FreakShow verwenden.
+
+Eigene Medien unter Content, Daten unter data, Logs, Browserprofile und eine
+vorhandene FreakShow.config.json werden nicht durch Paketdateien ersetzt.
+Eine Installation in einen neuen Ordner uebernimmt keine alten persoenlichen
+Medien oder Einstellungen. Der bestehende Programmordner bleibt dafuer die
+einfachste Wahl. Das Setup enthaelt keine eigenen Medien oder Zugangsdaten.
+
+Es handelt sich um ein portables Programm mit Einrichtungsassistent,
+ohne MSI-Registrierung oder automatischen Deinstallationsassistenten.
+Zum Entfernen zuerst Autostart in FreakShow ausschalten, FreakShow beenden
+und den Programmordner nach Sicherung eigener Inhalte manuell entfernen.
+
+Voraussetzungen sind Windows 10/11 x64, .NET Framework 4.8 und Microsoft
+Edge WebView2 Runtime. Das Setup installiert keine zusaetzlichen Laufzeiten.

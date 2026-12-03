@@ -1,0 +1,23 @@
+/* Verify real layout geometry against an isolated bridge, without live bot traffic. */
+const assert=require('node:assert/strict'),fs=require('node:fs');
+const {chromium}=require(require.resolve('playwright-core',{paths:[process.env.WEB_QUALITY_MODULES||process.cwd()]}));
+assert.equal(process.env.FREAKSHOW_QA_URL,'http://127.0.0.1:18181');
+(async()=>{const browser=await chromium.launch({executablePath:process.env.CHROME_PATH||'C:/Program Files/Google/Chrome/Application/chrome.exe',headless:true});const page=await browser.newPage({viewport:{width:1440,height:1000},reducedMotion:'reduce'});page.setDefaultTimeout(5000);const checks=[],errors=[];page.on('pageerror',e=>errors.push(e.message));
+let state={'kappi.ui.lang':'de','kappi.ui.gameevent':'1'};
+await require('./virtual-main-fixture.cjs')(page,process.env.FREAKSHOW_QA_URL);
+await page.routeWebSocket(/.*/,ws=>ws.close());
+await page.route('**/ui-state*',async r=>{if(r.request().method()==='POST'){const body=r.request().postDataJSON();Object.assign(state,body.set||{});(body.remove||[]).forEach(k=>delete state[k]);}await r.fulfill({json:state});});
+await page.route('**/ui-private-state*',r=>r.fulfill({json:{}}));
+await page.route('**/external-links',r=>r.fulfill({json:{ok:true,links:[{id:'qa-layout',name:'QA Overlay',url:'http://127.0.0.1:18181/qa-preview',profile:'none',persistent:true,enabled:true,area:{preset:'custom',x:200,y:200,width:600,height:350}}]}}));
+await page.route('**/qa-preview',r=>r.fulfill({contentType:'text/html',body:'<p>Overlay-Vorschau</p>'}));
+await page.route('**/video-overlays',r=>r.fulfill({json:{ok:true,items:[{id:'qa-video',name:'QA Video',videoPath:'uploads/qa-neutral.mp4',trigger:'qa',enabled:true,managed:true}]}}));
+const tabs=[['links','.link-nav','.link-detail-host'],['images','.image-nav-aside','.link-detail-host'],['overlays','.video-manager-nav','.video-manager-editor'],['emoterain','.er-nav','.er-editor'],['endgame','.cheat-nav-aside','.cheat-editor-wrap']];
+async function geometry(tab,width){await page.setViewportSize({width,height:1000});await page.locator('#btn-view-'+tab[0]).click();await page.waitForTimeout(100);const host=page.locator('#workspace-view-'+tab[0]),nav=await host.locator(tab[1]).first().boundingBox(),editor=await host.locator(tab[2]).first().boundingBox();assert(nav&&editor,'Visible nav and editor: '+tab[0]);
+const side=width>820;assert(side?nav.x+nav.width<=editor.x+3&&editor.y<nav.y+nav.height:editor.y>=nav.y+nav.height-3,(side?'Expected left/right: ':'Expected stacked: ')+tab[0]+' '+width+' '+JSON.stringify({nav,editor}));assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'No horizontal overflow '+tab[0]+' '+width);checks.push({tab:tab[0],width,mode:side?'left/right':'stacked'});}
+try{await page.goto(process.env.FREAKSHOW_QA_URL);await page.waitForTimeout(500);for(const width of [320,768,820,821,1024,1280,1440,1920,2560,3440])for(const tab of tabs)await geometry(tab,width);
+for(const lang of ['en','es']){await page.locator('#streamer-icon').click();await page.locator('[data-settings-panel="extras"]').click();await page.locator('#set-language').selectOption(lang);for(const width of [320,1440])for(const tab of tabs)await geometry(tab,width);}
+for(const width of [320,1440]){await page.setViewportSize({width,height:1000});await page.locator('#btn-view-links').click();await page.locator('#left-nav-toggle').click();await page.waitForTimeout(100);assert(await page.locator('#workspace-view-links .link-nav').evaluate(n=>getComputedStyle(n).display==='none'||n.getBoundingClientRect().width<1));assert(await page.locator('#workspace-view-links .link-detail-host').evaluate(n=>n.getBoundingClientRect().width>200));await page.locator('#left-nav-toggle').click();checks.push({check:'collapsed nav',width});}
+await page.locator('#streamer-icon').click();await page.locator('[data-settings-panel="extras"]').click();await page.locator('#set-language').selectOption('de');for(const width of [1440,768]){await geometry(tabs[0],width);if(process.env.FREAKSHOW_QA_OUT)await page.screenshot({path:process.env.FREAKSHOW_QA_OUT+'/layout-'+width+'.png'});}assert.deepEqual(errors,[]);
+const result={ok:true,checks:checks.length,results:checks};console.log(JSON.stringify(result));if(process.env.FREAKSHOW_QA_OUT)fs.writeFileSync(process.env.FREAKSHOW_QA_OUT+'/browser-result.json',JSON.stringify(result,null,2));
+}catch(e){if(process.env.FREAKSHOW_QA_OUT)await page.screenshot({path:process.env.FREAKSHOW_QA_OUT+'/failure.png'});throw e;}finally{await browser.close();}
+})().catch(e=>{console.error(e);process.exitCode=1;});

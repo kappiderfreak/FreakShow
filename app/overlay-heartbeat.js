@@ -6,18 +6,15 @@
  */
 (function () {
   'use strict';
-  // Eine zusätzliche Browser-/OBS-Ausgabe ist kein Host-Overlay. Sie darf
-  // weder dessen Verbindungsstatus noch dessen echte Monitorgröße überschreiben.
-  if (/[?&]outputViewer=1(?:&|$)/.test(window.location.search || '')) return;
+  // Browser-/OBS-Ausgaben und Zusatzmonitore dürfen den Status des Hauptfensters nicht überschreiben.
+  if (/[?&](?:outputViewer|satellite)=1(?:&|$)/.test(window.location.search || '')) return;
   if (window.__KAPPI_HEARTBEAT_ACTIVE__) return;
   window.__KAPPI_HEARTBEAT_ACTIVE__ = true;
 
   var URL_ = location.origin + '/heartbeat';
-  // Echter Streamer.bot-Verbindungsstatus DIESES (Host-)Overlays: window.client ist der
-  // gemeinsame SB-Client; offener Socket (readyState 1) = verbunden. Wird mitgemeldet,
-  // damit die Einstellungsseite auf JEDEM PC den echten Host-Status zeigen kann.
+  // Erst nach dem Handshake und bestätigten Abos gilt die Verbindung als bereit.
   function isSbConnected() {
-    try { return !!(window.client && window.client.socket && window.client.socket.readyState === 1); } catch (e) { return false; }
+    try { return !!(window.client && window.client.kappiConnected && window.client.socket && window.client.socket.readyState === 1); } catch (e) { return false; }
   }
   function beat() {
     try {
@@ -28,6 +25,7 @@
       x.send(JSON.stringify({
         source: 'overlay',
         sbConnected: isSbConnected(),
+        audioOutput: window.KappiOverlayAudio ? window.KappiOverlayAudio.report() : undefined,
         viewportWidth: Math.max(1, Math.round(window.innerWidth || document.documentElement.clientWidth || 0)),
         viewportHeight: Math.max(1, Math.round(window.innerHeight || document.documentElement.clientHeight || 0)),
         devicePixelRatio: Number(window.devicePixelRatio) || 1

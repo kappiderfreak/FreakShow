@@ -1,15 +1,16 @@
 using System;
+using Newtonsoft.Json;
 
 public class CPHInline
 {
     public bool Execute()
     {
-        CPH.TryGetArg("processEventName", out string eventName);
-        CPH.TryGetArg("processState", out string state);
-        CPH.TryGetArg("processPlatform", out string platform);
-        CPH.TryGetArg("processCategory", out string fallbackCategory);
-        CPH.TryGetArg("processTwitchCategory", out string twitchCategory);
-        CPH.TryGetArg("processYouTubeCategory", out string youtubeCategory);
+        string eventName; CPH.TryGetArg("processEventName", out eventName);
+        string state; CPH.TryGetArg("processState", out state);
+        string platform; CPH.TryGetArg("processPlatform", out platform);
+        string fallbackCategory; CPH.TryGetArg("processCategory", out fallbackCategory);
+        string twitchCategory; CPH.TryGetArg("processTwitchCategory", out twitchCategory);
+        string youtubeCategory; CPH.TryGetArg("processYouTubeCategory", out youtubeCategory);
 
         eventName = Clean(eventName);
         state = Clean(state).ToLowerInvariant();
@@ -28,7 +29,7 @@ public class CPHInline
         bool wantsYouTube = platform == "youtube" || platform == "both" || platform == "twitch+youtube";
         if (!wantsTwitch && !wantsYouTube)
         {
-            SetResult(false, false, false, "error", "Unknown target platform: " + platform);
+            SetResult(false, false, false, "error", "Unknown target platform.");
             CPH.LogWarn("FreakShow Process Event: Unknown target platform: " + platform);
             return false;
         }
@@ -50,11 +51,11 @@ public class CPHInline
                 {
                     twitchChanged = CPH.SetChannelGame(category) != null;
                     if (!twitchChanged)
-                        error = AddError(error, "Twitch category was not found: " + category);
+                        error = AddError(error, "Twitch category was not found.");
                 }
-                catch (Exception ex)
+                catch (Exception)
                 {
-                    error = AddError(error, "Twitch: " + ex.Message);
+                    error = AddError(error, "Twitch: Kategorienwechsel fehlgeschlagen.");
                 }
             }
         }
@@ -72,11 +73,11 @@ public class CPHInline
                 {
                     youtubeChanged = CPH.YouTubeSetCategory(category);
                     if (!youtubeChanged)
-                        error = AddError(error, "YouTube category could not be changed: " + category);
+                        error = AddError(error, "YouTube category could not be changed.");
                 }
-                catch (Exception ex)
+                catch (Exception)
                 {
-                    error = AddError(error, "YouTube: " + ex.Message);
+                    error = AddError(error, "YouTube: Kategorienwechsel fehlgeschlagen.");
                 }
             }
         }
@@ -112,5 +113,22 @@ public class CPHInline
         CPH.SetArgument("processYouTubeCategoryChanged", youtube);
         CPH.SetArgument("processCategoryResult", result ?? "");
         CPH.SetArgument("processCategoryError", error ?? "");
+        PublishResult(success, twitch, youtube, result == "changed" ? "accepted" : ((twitch || youtube) ? "partial" : result), error ?? "");
+    }
+
+    private void PublishResult(bool success, bool twitch, bool youtube, string result, string error)
+    {
+        string requestId;
+        CPH.TryGetArg("freakShowRequestId", out requestId);
+        if (string.IsNullOrWhiteSpace(requestId) || requestId.Length > 200) return;
+        try
+        {
+            CPH.WebsocketBroadcastJson(JsonConvert.SerializeObject(new {
+                freakShowEvent = "process.result", freakShowProtocol = 1, freakShowImportVersion = "1.1.0",
+                freakShowRequestId = requestId, freakShowResult = new { success = success, result = result, error = error,
+                platforms = new { twitch = twitch, youtube = youtube, kick = false }
+            } }));
+        }
+        catch (Exception) { CPH.LogWarn("FreakShow: Ergebnis-Rueckmeldung fehlgeschlagen; keine Wiederholung."); }
     }
 }

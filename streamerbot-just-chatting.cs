@@ -1,13 +1,14 @@
 using System;
+using Newtonsoft.Json;
 
 public class CPHInline
 {
     public bool Execute()
     {
-        CPH.TryGetArg("manualPlatform", out string platform);
-        CPH.TryGetArg("manualCategory", out string category);
-        CPH.TryGetArg("manualTwitchCategory", out string twitchCategory);
-        CPH.TryGetArg("manualYouTubeCategory", out string youtubeCategory);
+        string platform; CPH.TryGetArg("manualPlatform", out platform);
+        string category; CPH.TryGetArg("manualCategory", out category);
+        string twitchCategory; CPH.TryGetArg("manualTwitchCategory", out twitchCategory);
+        string youtubeCategory; CPH.TryGetArg("manualYouTubeCategory", out youtubeCategory);
 
         platform = Clean(platform).ToLowerInvariant();
         category = Clean(category);
@@ -24,18 +25,18 @@ public class CPHInline
         bool wantsYouTube = platform == "youtube" || platform == "both" || platform == "twitch+youtube";
         bool twitchChanged = false;
         bool youtubeChanged = false;
-        string error = "";
+        string error = (wantsTwitch || wantsYouTube) ? "" : "Unknown target platform.";
 
         if (wantsTwitch)
         {
             try
             {
                 twitchChanged = CPH.SetChannelGame(twitchCategory) != null;
-                if (!twitchChanged) error = AddError(error, "Twitch category was not found: " + twitchCategory);
+                if (!twitchChanged) error = AddError(error, "Twitch category was not found.");
             }
-            catch (Exception ex)
+            catch (Exception)
             {
-                error = AddError(error, "Twitch: " + ex.Message);
+                error = AddError(error, "Twitch: Kategorienwechsel fehlgeschlagen.");
             }
         }
 
@@ -44,11 +45,11 @@ public class CPHInline
             try
             {
                 youtubeChanged = CPH.YouTubeSetCategory(youtubeCategory);
-                if (!youtubeChanged) error = AddError(error, "YouTube category could not be changed: " + youtubeCategory);
+                if (!youtubeChanged) error = AddError(error, "YouTube category could not be changed.");
             }
-            catch (Exception ex)
+            catch (Exception)
             {
-                error = AddError(error, "YouTube: " + ex.Message);
+                error = AddError(error, "YouTube: Kategorienwechsel fehlgeschlagen.");
             }
         }
 
@@ -61,6 +62,7 @@ public class CPHInline
         CPH.SetArgument("manualYouTubeCategoryChanged", youtubeChanged);
         CPH.SetArgument("manualCategoryResult", success ? "changed" : "error");
         CPH.SetArgument("manualCategoryError", error);
+        PublishResult(success, twitchChanged, youtubeChanged, success ? "accepted" : ((twitchChanged || youtubeChanged) ? "partial" : "error"), error);
 
         if (success)
             CPH.LogInfo("FreakShow: Manual category switch completed (" + platform + ").");
@@ -80,5 +82,21 @@ public class CPHInline
         if (string.IsNullOrWhiteSpace(existing)) return next ?? "";
         if (string.IsNullOrWhiteSpace(next)) return existing;
         return existing + " | " + next;
+    }
+
+    private void PublishResult(bool success, bool twitch, bool youtube, string result, string error)
+    {
+        string requestId;
+        CPH.TryGetArg("freakShowRequestId", out requestId);
+        if (string.IsNullOrWhiteSpace(requestId) || requestId.Length > 200) return;
+        try
+        {
+            CPH.WebsocketBroadcastJson(JsonConvert.SerializeObject(new {
+                freakShowEvent = "manual.result", freakShowProtocol = 1, freakShowImportVersion = "1.1.0",
+                freakShowRequestId = requestId, freakShowResult = new { success = success, result = result, error = error,
+                platforms = new { twitch = twitch, youtube = youtube, kick = false }
+            } }));
+        }
+        catch (Exception) { CPH.LogWarn("FreakShow: Ergebnis-Rueckmeldung fehlgeschlagen; keine Wiederholung."); }
     }
 }

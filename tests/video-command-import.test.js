@@ -1,0 +1,24 @@
+'use strict';
+const assert=require('node:assert/strict'),zlib=require('node:zlib');
+const api=require('../app/video-command-import.js');
+(async()=>{
+ const name='Horror_Ä "Test"',source='public class CPHInline { public bool Execute() { return true; } }';
+ const p=api.build(name,source,true),a=p.data.actions[0],c=p.data.commands[0];
+ assert.equal(p.version,24);assert.equal(p.data.actions.length,1);assert.equal(p.data.commands.length,1);
+ assert.equal(c.name,name);assert.equal(c.command,name);assert.equal(c.enabled,true);assert.equal(c.mode,0);assert.equal(c.location,0);
+ assert.equal(c.ignoreBotAccount,true);assert.equal(c.ignoreInternal,true);assert.equal(c.sources,1);
+ assert.equal(a.triggers.length,1);assert.equal(a.triggers[0].commandId,c.id);assert.equal(a.triggers[0].type,401);assert.equal(a.triggers[0].enabled,true);
+ assert.equal(Buffer.from(a.subActions[0].byteCode,'base64').toString('utf8'),source);
+ const ids=x=>[x.data.actions[0].id,x.data.actions[0].subActions[0].id,x.data.actions[0].triggers[0].id,x.data.commands[0].id];
+ assert.deepEqual(ids(api.build(name,source+'\n',true)),ids(p));assert.equal(new Set(ids(p)).size,4);assert.notDeepEqual(ids(api.build('Other',source,true)),ids(p));
+ assert.equal(api.build('!Horror',source,true).data.commands[0].command,'!Horror');assert.equal(api.build('Horror',source,true).data.commands[0].command,'Horror');
+ const plain=api.build(name,source,false);assert.equal(plain.data.commands.length,0);assert.equal(plain.data.actions[0].triggers.length,0);
+ assert.equal(plain.data.actions[0].id,a.id);assert.deepEqual(plain.data.actions[0].subActions,a.subActions);assert.equal(api.build(name,source).data.commands.length,0);
+ const values=new Map(),storage={getItem:k=>values.get(k)||null,setItem:(k,v)=>values.set(k,v)};
+ assert.equal(api.commandDefault(storage),false);values.set('kappi.overlay.import.commandDefault','1');assert.equal(api.commandDefault(storage),true);values.set('kappi.video.import.commandDefault','0');assert.equal(api.commandDefault(storage),false);values.clear();api.saveCommandDefault(storage,true);assert.equal(api.commandDefault(storage),true);api.saveCommandDefault(storage,false);assert.equal(api.commandDefault(storage),false);
+ assert.equal(api.commandDefault({getItem(){throw Error('blocked');}}),false);assert.throws(()=>api.saveCommandDefault({setItem(){throw Error('blocked');}},true));
+ assert.notEqual(api.build('Chat Sender',source).data.actions[0].name,'FreakShow - Chat Sender','per-video action cannot shadow a central integration action');
+ assert.throws(()=>api.build(' \n',source));assert.throws(()=>api.build('two\ncommands',source));assert.throws(()=>api.build('x',''));
+ const code=await api.toCode(p),bytes=Buffer.from(code,'base64');assert.equal(bytes.subarray(0,4).toString(),'SBAE');assert.deepEqual(JSON.parse(zlib.gunzipSync(bytes.subarray(4))),p);
+ console.log('video-command-import: exact command name, linked trigger401, stable IDs and real SBAE/gzip roundtrip OK');
+})().catch(e=>{console.error(e);process.exitCode=1;});

@@ -4,6 +4,12 @@ $psAssembly = 'C:\Windows\Microsoft.NET\assembly\GAC_MSIL\System.Management.Auto
 $root = $PSScriptRoot
 $appRoot = Join-Path $root 'app'
 
+# An offline plugin download must match the shipped binaries and current source.
+& (Join-Path $root 'Test-ObsPluginAsset.ps1') -Root $root
+
+# Always embed imports generated from the same C# sources as this build.
+& (Join-Path $root 'New-StreamerBotImport.ps1')
+
 if (-not (Test-Path -LiteralPath $csc)) { throw "C#-Compiler fehlt: $csc" }
 if (-not (Test-Path -LiteralPath $psAssembly)) { throw "PowerShell-Assembly fehlt: $psAssembly" }
 if (-not (Test-Path -LiteralPath $appRoot)) { throw "App-Ordner fehlt: $appRoot" }
@@ -14,7 +20,7 @@ $hostArgs = @(
   ('/win32icon:' + (Join-Path $root 'OverlayIcon.ico')),
   ('/win32manifest:' + (Join-Path $root 'FreakShow.manifest')),
   ('/resource:' + (Join-Path $root 'EmbeddedBridge.ps1') + ',EmbeddedBridge.ps1'),
-  ('/resource:' + (Join-Path $root 'FreakShow-Chat-Sender.sb') + ',FreakShow.ChatSenderImport'),
+  ('/resource:' + (Join-Path $root 'FreakShow.sb') + ',FreakShow.ChatSenderImport'),
   ('/resource:' + (Join-Path $root 'streamerbot-output-receiver.import.txt') + ',FreakShow.OutputReceiverImport'),
   ('/resource:' + (Join-Path $root 'FreakShow-Process-Event.sb') + ',FreakShow.ProcessEventImport'),
   ('/resource:' + (Join-Path $root 'Content\html-overlays\README-FIRST.txt') + ',FreakShow.HtmlOverlays.Readme'),
@@ -35,6 +41,7 @@ foreach ($file in $appFiles) {
 $hostArgs += @(
   (Join-Path $root 'VersionInfo.cs'),
   (Join-Path $root 'UpdateService.cs'),
+  (Join-Path $root 'ObsConnection.cs'),
   (Join-Path $root 'Host.cs')
 )
 

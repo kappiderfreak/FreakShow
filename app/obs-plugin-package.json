@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "pluginVersion": "2.1.0",
+  "obsVersion": "33.0.3",
+  "architecture": "windows-x64",
+  "filename": "FreakShow-OBS-Plugin-2.1.0-OBS-33.0.3-windows-x64.zip",
+  "asset": "obs-plugin-package.zip",
+  "size": 713520,
+  "sha256": "b329d1d6a3ab5fa7532efb50d831de630f33c91f4b3d2d18b454676c40920bd2",
+  "minimumFreakShowVersion": "1.6.5"
+}

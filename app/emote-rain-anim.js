@@ -15,9 +15,10 @@
  *            avatarUrl (Bild-URL; sonst aus cfg.name),
  *            sizeScale (Emoji-Größe skalieren – Vorschau < 1) }
  *
- * Reine DOM/rAF-Physik, KEIN Netzwerk. Alle Animationen laufen über denselben
- * Physik-Loop (Position + Geschwindigkeit + Schwerkraft), nur die Startwerte
- * unterscheiden sich je nach Animationsart.
+ * Profilbilder werden vor dem gemeinsamen Start geladen und decodiert.
+ * Alle Animationen nutzen denselben DOM/rAF-Physik-Loop; nur die Startwerte
+ * unterscheiden sich. Der zurückgegebene Layer bietet ready (Startbereitschaft)
+ * und cancel() zur vollständigen Bereinigung.
  */
 (function () {
   'use strict';
@@ -42,6 +43,36 @@
   function clampNum(v, d, min, max) { v = Number(v); if (!isFinite(v)) v = d; return Math.max(min, Math.min(max, v)); }
   function rnd(a, b) { return a + Math.random() * (b - a); }
   function avatarFor(name) { return 'https://unavatar.io/twitch/' + encodeURIComponent(String(name || '').toLowerCase()); }
+
+  // Keep the entire particle hidden until its bitmap can be painted. Loading
+  // and decoding are separate steps; neither consumes animation lifetime.
+  function waitForImage(img, url) {
+    var settle, settled = false, decoding = false;
+    var ready = new Promise(function (resolve) { settle = resolve; });
+    function finish(ok) {
+      if (settled) return;
+      settled = true; clearTimeout(timer);
+      img.removeEventListener('load', loaded); img.removeEventListener('error', failed);
+      settle(ok);
+    }
+    function failed() { finish(false); }
+    function loaded() {
+      if (settled || decoding) return;
+      if (!(img.naturalWidth > 0)) { finish(false); return; }
+      decoding = true;
+      try {
+        Promise.resolve(typeof img.decode === 'function' ? img.decode() : null).then(function () {
+          finish(img.complete && img.naturalWidth > 0);
+        }, failed);
+      } catch (_) { failed(); }
+    }
+    var timer = setTimeout(failed, 10000);
+    ready.cancel = failed;
+    img.addEventListener('load', loaded); img.addEventListener('error', failed);
+    img.src = url;
+    if (img.complete) loaded();
+    return ready;
+  }
 
   // Liste der unterstützten Animationen (auch fürs Kontrollpanel-Dropdown nützlich).
   var ANIMATIONS = ['rain', 'fountain-center', 'fountain-left', 'fountain-right', 'fountain-top', 'fountain-all', 'corners', 'balloon', 'shootingstar'];
@@ -165,9 +196,20 @@
     // und lassen sich am Ende komplett entfernen.
     var layer = document.createElement('div');
     layer.className = 'kappi-ra-layer' + (fixed ? ' fixed' : '');
+    layer.style.visibility = 'hidden';
     root.appendChild(layer);
 
-    var parts = [];
+    var parts = [], imagePromises = [], stopped = false;
+    var frameHandle = 0, nameFrame = 0, nameTimer = 0, safetyTimer = 0;
+    function stop() {
+      if (stopped) return;
+      stopped = true;
+      cancelAnimationFrame(frameHandle); cancelAnimationFrame(nameFrame);
+      clearTimeout(nameTimer); clearTimeout(safetyTimer);
+      imagePromises.forEach(function (ready) { ready.cancel(); });
+      if (layer.parentNode) layer.parentNode.removeChild(layer);
+    }
+    layer.cancel = stop;
     for (var i = 0; i < count; i++) {
       var st = seed(anim, i, count, W, H, size);
       var p = document.createElement('span');
@@ -182,7 +224,8 @@
 
       var img = document.createElement('img');
       img.className = 'kappi-ra-img';
-      img.src = url; img.alt = '';
+      img.alt = '';
+      imagePromises.push(waitForImage(img, url));
       if (mode === 'bw') img.style.filter = 'grayscale(1)';
       if (shapeClip) { img.style.clipPath = shapeClip; img.style.webkitClipPath = shapeClip; img.style.borderRadius = '0'; }
       p.appendChild(img);
@@ -238,8 +281,6 @@
       else if (pos === 'top-right') { nm.style.right = m; nm.style.top = m; }
       else { nm.style.left = '50%'; nm.style.top = '50%'; nm.style.transform = 'translate(-50%,-50%)'; }
       layer.appendChild(nm);
-      requestAnimationFrame(function () { nm.style.opacity = '1'; });
-      setTimeout(function () { nm.style.opacity = '0'; }, 3200);
     }
 
     var G = 2.0 * H;               // Schwerkraft px/s^2
@@ -248,6 +289,7 @@
     var alive = parts.length;
 
     function frame(ts) {
+      if (stopped || !layer.isConnected) { stop(); return; }
       if (!last) last = ts;
       var dt = Math.min(0.05, (ts - last) / 1000); // dt kappen (Tab-Wechsel)
       last = ts;
@@ -286,13 +328,23 @@
         if (out) { if (q.el.parentNode) q.el.parentNode.removeChild(q.el); q.el = null; }
         else alive++;
       }
-      if (alive > 0) { requestAnimationFrame(frame); }
-      else { if (layer.parentNode) layer.parentNode.removeChild(layer); }
+      if (alive > 0) { frameHandle = requestAnimationFrame(frame); }
+      else stop();
     }
-    requestAnimationFrame(frame);
-
-    // Harte Obergrenze: Layer nach maxLife+1s auf jeden Fall entfernen.
-    setTimeout(function () { if (layer.parentNode) layer.parentNode.removeChild(layer); }, (maxLife + 1) * 1000);
+    layer.ready = Promise.all(imagePromises.map(function (ready) {
+      return ready.then(function (ok) { if (!ok) stop(); return ok; });
+    })).then(function (results) {
+      if (stopped || !layer.isConnected || results.some(function (ok) { return !ok; })) { stop(); return false; }
+      layer.style.visibility = 'visible';
+      if (nm) {
+        nameFrame = requestAnimationFrame(function () { if (!stopped) nm.style.opacity = '1'; });
+        nameTimer = setTimeout(function () { if (!stopped) nm.style.opacity = '0'; }, 3200);
+      }
+      frameHandle = requestAnimationFrame(frame);
+      // The safety deadline starts with the animation, never with the download.
+      safetyTimer = setTimeout(stop, (maxLife + 1) * 1000);
+      return true;
+    });
 
     return layer;
   }

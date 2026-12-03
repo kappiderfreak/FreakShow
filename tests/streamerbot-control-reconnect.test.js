@@ -1,0 +1,11 @@
+'use strict';
+const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
+const html=fs.readFileSync(path.join(__dirname,'../app/websocket-diagnose.html'),'utf8');
+const begin=html.indexOf('var botReconnectTimer = null;'),end=html.indexOf('function connect()',begin);
+assert(begin>=0&&end>begin,'Control page reconnect helpers are missing');
+let callback,delay,connects=0,cleared=0;const socket={readyState:3};
+const api=new Function('window','socket','connect',html.slice(begin,end)+';return {schedule:scheduleBotReconnect,cancel:cancelBotReconnect,stop:function(){botReconnectEnabled=false;cancelBotReconnect();}};')({setTimeout:(fn,ms)=>{callback=fn;delay=ms;return 1;},clearTimeout:()=>{cleared++;}},socket,()=>connects++);
+api.schedule();assert.equal(delay,5000);const first=callback;api.schedule();assert.equal(callback,first);first();assert.equal(connects,1);
+socket.readyState=1;api.schedule();assert.equal(connects,1);socket.readyState=3;api.schedule();socket.readyState=0;callback();assert.equal(connects,1);
+socket.readyState=3;api.schedule();api.stop();callback();assert.equal(connects,1);assert(cleared>0);
+console.log('Streamer.bot control reconnect: 5-second retry, stable/connecting guards and manual stop OK');

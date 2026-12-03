@@ -1,4 +1,4 @@
-/*
+﻿/*
  * Bild-/GIF-Overlays.
  * Liest von der Bridge (/image-overlays) positionierte Bilder und zeigt sie im
  * echten Overlay als <img> an (Position/Größe in Prozent des Bildschirms).
@@ -23,6 +23,21 @@
   var lastImages = [];   // zuletzt geholte Bilder (fuer den Trigger-Handler)
   var trigState = {};    // Laufzeit-Umschaltung je Bild-ID (per Streamer.bot-Trigger, NICHT persistiert)
   var lastEnabledById = {}; // zuletzt gesehener Schalter-Zustand je Bild (Flanken-Erkennung)
+
+  var expiryTimers = Object.create(null);
+  var expired = Object.create(null);
+  function resetExpiry(id) {
+    if (expiryTimers[id]) clearTimeout(expiryTimers[id]);
+    delete expiryTimers[id]; delete expired[id];
+  }
+  function startExpiry(image) {
+    var seconds = Number(image.durationSeconds);
+    if (!(seconds > 0) || expiryTimers[image.id]) return;
+    expiryTimers[image.id] = setTimeout(function () {
+      delete expiryTimers[image.id]; expired[image.id] = true; trigState[image.id] = false;
+      render(lastImages);
+    }, Math.min(86400, seconds) * 1000);
+  }
 
   function contentScaleOf(image) {
     var value = Number(image && image.contentScale);
@@ -54,6 +69,7 @@
       var enNow = (it.enabled !== false);
       if (Object.prototype.hasOwnProperty.call(lastEnabledById, it.id) && lastEnabledById[it.id] !== enNow) {
         delete trigState[it.id];
+        resetExpiry(it.id);
       }
       lastEnabledById[it.id] = enNow;
     }
@@ -61,11 +77,12 @@
       var im = images[i];
       if (!im || !im.path) continue;
       // Sichtbar, wenn dauerhaft an ODER per Trigger eingeblendet (Laufzeit-Toggle).
-      var shown = (im.enabled !== false) || (trigState[im.id] === true);
+      var shown = !expired[im.id] && ((im.enabled !== false) || (trigState[im.id] === true));
       // Zusaetzlich je Bild: Gaming-PC und OBS getrennt. Diese Seite kennt ihre
       // Rolle an "outputViewer=1" in der Adresse.
       if (shown) shown = IS_OUTPUT ? (im.showOutput !== false) : (im.showLocal !== false);
       if (!shown) continue;
+      startExpiry(im);
       seen[im.id] = true;
       var wrap = document.getElementById('kappi-imgwrap-' + im.id);
       var img = null, tint = null;
@@ -112,6 +129,11 @@
         tint.parentNode.removeChild(tint);
       }
     }
+    Object.keys(expiryTimers).concat(Object.keys(expired)).forEach(function (id) {
+      if (!images.some(function (image) { return image && image.id === id; })) {
+        resetExpiry(id); delete lastEnabledById[id]; delete trigState[id];
+      }
+    });
     var existing = layer.querySelectorAll('[id^="kappi-imgwrap-"]');
     for (var j = existing.length - 1; j >= 0; j--) {
       var id = existing[j].id.replace('kappi-imgwrap-', '');
@@ -151,7 +173,7 @@
       var im = lastImages[i];
       if (!im || !im.triggerOn) continue;
       var trig = String(im.trigger || '').trim();
-      if (trig && data[trig] === true) { trigState[im.id] = !trigState[im.id]; changed = true; }
+      if (trig && data[trig] === true) { resetExpiry(im.id); trigState[im.id] = !trigState[im.id]; changed = true; }
     }
     if (changed) render(lastImages);
   }

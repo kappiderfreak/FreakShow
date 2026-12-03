@@ -14,6 +14,8 @@
 
   var users = {};          // login(lowercase) -> config
   var lastTestToken = -1;
+  var pendingGreetings = Object.create(null);
+  var avatarFailures = Object.create(null); // Short failure backoff; never a persisted greeting.
   var cooldown = {};       // login -> Zeitpunkt der letzten Begrüßung (ms)
   var greetMs = 0;         // Begrüßungs-Pause in ms; 0 = jede Nachricht (nur 4s-Spamschutz)
   var GREETLOG_KEY = 'kappi.er.greetlog';
@@ -77,6 +79,36 @@
     document.head.appendChild(s);
   }
 
+  // Standalone image gate for the emergency CSS renderer.
+  function waitForLegacyImage(img, url) {
+    var settle, settled = false, decoding = false;
+    var ready = new Promise(function (resolve) { settle = resolve; });
+    function finish(ok) {
+      if (settled) return;
+      settled = true; clearTimeout(timer);
+      img.removeEventListener('load', loaded); img.removeEventListener('error', failed);
+      settle(ok);
+    }
+    function failed() { finish(false); }
+    function loaded() {
+      if (settled || decoding) return;
+      if (!(img.naturalWidth > 0)) { finish(false); return; }
+      decoding = true;
+      try {
+        Promise.resolve(typeof img.decode === 'function' ? img.decode() : null).then(function () {
+          finish(img.complete && img.naturalWidth > 0);
+        }, failed);
+      } catch (_) { failed(); }
+    }
+    var timer = setTimeout(failed, 10000);
+    ready.cancel = failed;
+    img.addEventListener('load', loaded); img.addEventListener('error', failed);
+    img.src = url;
+    if (img.complete) loaded();
+    return ready;
+  }
+
+
   function showName(cfg, name) {
     ensureStyle();
     var el = document.createElement('div');
@@ -93,11 +125,13 @@
     else if (pos === 'top-right') { el.style.right = m; el.style.top = m; }
     else { el.style.left = '50%'; el.style.top = '50%'; el.style.transform = 'translate(-50%,-50%)'; }
     document.body.appendChild(el);
-    requestAnimationFrame(function () { el.style.opacity = '1'; });
-    setTimeout(function () {
+    var enterFrame = requestAnimationFrame(function () { el.style.opacity = '1'; });
+    var removeTimer = 0;
+    var hideTimer = setTimeout(function () {
       el.style.opacity = '0';
-      setTimeout(function () { if (el.parentNode) el.parentNode.removeChild(el); }, 450);
+      removeTimer = setTimeout(function () { if (el.parentNode) el.parentNode.removeChild(el); }, 450);
     }, 3500);
+    return function () { cancelAnimationFrame(enterFrame); clearTimeout(hideTimer); clearTimeout(removeTimer); if (el.parentNode) el.parentNode.removeChild(el); };
   }
 
   function rain(cfg, displayName) {
@@ -106,12 +140,11 @@
     // Neue, gemeinsame Engine (Animationsarten + Regenbogen/Farbrand). Fällt auf
     // die alte einfache Variante zurück, falls emote-rain-anim.js nicht geladen ist.
     if (window.KappiRainAnim && window.KappiRainAnim.play) {
-      window.KappiRainAnim.play(cfg, document.body, {
+      return window.KappiRainAnim.play(cfg, document.body, {
         fixed: true,
         avatarUrl: avatarUrl(cfg),
         displayName: asStr(displayName) || asStr(cfg.name)
       });
-      return;
     }
     ensureStyle();
     var size = clampNum(cfg.size, 64, 16, 240);
@@ -119,10 +152,23 @@
     var mode = cfg.colorMode || 'original';
     var color = /^#[0-9a-f]{6}$/i.test(cfg.colorValue || '') ? cfg.colorValue : '#83f28f';
     var url = avatarUrl(cfg);
+    var layer = document.createElement('div'); layer.className = 'kappi-er-layer';
+    layer.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2000;visibility:hidden';
+    document.body.appendChild(layer);
+    var pending = [], particles = [], longest = 0, safetyTimer = 0, cancelName = null, stopped = false;
+    function stop() {
+      if (stopped) return;
+      stopped = true; clearTimeout(safetyTimer);
+      pending.forEach(function (ready) { ready.cancel(); });
+      if (cancelName) cancelName();
+      if (layer.parentNode) layer.parentNode.removeChild(layer);
+    }
+    layer.cancel = stop;
 
     for (var i = 0; i < count; i++) {
       var p = document.createElement('span');
       p.className = 'kappi-er-p';
+      p.style.animationPlayState = 'paused';
       p.style.width = size + 'px';
       p.style.height = size + 'px';
       p.style.left = (Math.random() * 100) + 'vw';
@@ -138,8 +184,8 @@
 
       var img = document.createElement('img');
       img.className = 'kappi-er-img';
-      img.src = url;
       img.alt = '';
+      pending.push(waitForLegacyImage(img, url));
       if (mode === 'bw') img.style.filter = 'grayscale(1)';
       p.appendChild(img);
 
@@ -151,12 +197,19 @@
       }
 
       p.addEventListener('animationend', function () { if (this.parentNode) this.parentNode.removeChild(this); });
-      document.body.appendChild(p);
-      (function (el, total) { setTimeout(function () { if (el.parentNode) el.parentNode.removeChild(el); }, (total + 2) * 1000); })(p, dur + 1);
+      layer.appendChild(p); particles.push(p); longest = Math.max(longest, dur + 3);
     }
 
-    var label = asStr(displayName) || asStr(cfg.name);
-    if (cfg.showName && label) showName(cfg, label);
+    layer.ready = Promise.all(pending.map(function (ready) { return ready.then(function (ok) { if (!ok) stop(); return ok; }); })).then(function (results) {
+      if (stopped || !layer.isConnected || results.some(function (ok) { return !ok; })) { stop(); return false; }
+      layer.style.visibility = 'visible';
+      particles.forEach(function (part) { part.style.animationPlayState = 'running'; });
+      var label = asStr(displayName) || asStr(cfg.name);
+      if (cfg.showName && label) cancelName = showName(cfg, label);
+      safetyTimer = setTimeout(stop, longest * 1000);
+      return true;
+    });
+    return layer;
   }
 
   // --- Chat-Nachricht -> Namen bestimmen ---
@@ -212,9 +265,21 @@
     var now = Date.now();
     var period = greetMs > 0 ? greetMs : COOLDOWN_MS;
     if (cooldown[cu.login] && (now - cooldown[cu.login]) < period) return;
-    cooldown[cu.login] = now;
-    rain(cfg, cu.display);
-    if (greetMs > 0) saveGreetLog(); // Begrüßung merken (übersteht Neustart)
+    if (pendingGreetings[cu.login]) return;
+    if (avatarFailures[cu.login] && now - avatarFailures[cu.login] < COOLDOWN_MS) return;
+    delete avatarFailures[cu.login];
+    pendingGreetings[cu.login] = true;
+    var run;
+    try { run = rain(cfg, cu.display); } catch (_) { delete pendingGreetings[cu.login]; avatarFailures[cu.login] = Date.now(); return; }
+    if (!run) { delete pendingGreetings[cu.login]; avatarFailures[cu.login] = Date.now(); return; }
+    // Older external engines without a readiness promise retain their immediate-start contract.
+    Promise.resolve(run.ready === undefined ? true : run.ready).then(function (ok) {
+      delete pendingGreetings[cu.login];
+      if (ok !== true) { avatarFailures[cu.login] = Date.now(); return; }
+      delete avatarFailures[cu.login];
+      cooldown[cu.login] = Date.now();
+      if (greetMs > 0) saveGreetLog();
+    }, function () { delete pendingGreetings[cu.login]; avatarFailures[cu.login] = Date.now(); });
   }
 
   // --- Streamer.bot Custom-Event -> Emoji-Regen fuer den zugeordneten User ---

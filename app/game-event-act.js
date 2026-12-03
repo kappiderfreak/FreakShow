@@ -46,6 +46,224 @@
     return name.toLowerCase();
   }
   function isActItem(item) { return !!(item && item.eventType === 'act'); }
+  function selectedItem() { return api.find(api.selectedId()); }
+
+  // ===== Streamer.bot-Importcode fuer genau dieses ACT-Event =====
+  // Streamer.bot laesst sich von aussen NICHTS anlegen - seine Schnittstelle kann
+  // Aktionen nur auflisten und ausfuehren (DoAction). Der offizielle Weg ist der
+  // Importcode: eine gepackte Datei, die der Benutzer einmal einfuegt. Format wie
+  // in New-ProcessEventImport.ps1: 'SBAE' + gzip(JSON), das Ganze base64.
+  function cleanEventName(value) {
+    return String(value || '').trim().replace(/[^A-Za-z0-9_. -]/g, '').slice(0, 120);
+  }
+
+  // Streamer.bot erkennt beim Import ueber die ID, ob eine Aktion schon da ist.
+  // Eine Zufalls-ID wuerde bei jedem Kopieren eine weitere Kopie anlegen, darum
+  // wird die ID fest aus dem Aktionsnamen abgeleitet: gleicher Name -> gleiche ID
+  // -> erneutes Importieren aktualisiert statt zu verdoppeln.
+  function stableGuid(seed) {
+    var value = String(seed || '');
+    var hex = '';
+    for (var round = 0; round < 4; round++) {
+      var hash = (0x811c9dc5 ^ round) >>> 0;
+      for (var i = 0; i < value.length; i++) {
+        hash = (hash ^ value.charCodeAt(i)) >>> 0;
+        hash = (hash + ((hash << 1) + (hash << 4) + (hash << 7) + (hash << 8) + (hash << 24))) >>> 0;
+      }
+      hex += ('00000000' + hash.toString(16)).slice(-8);
+    }
+    var variant = ((parseInt(hex.charAt(16), 16) & 0x3) | 0x8).toString(16);
+    return hex.slice(0, 8) + '-' + hex.slice(8, 12) + '-4' + hex.slice(13, 16) +
+      '-' + variant + hex.slice(17, 20) + '-' + hex.slice(20, 32);
+  }
+
+  function csharpString(value) {
+    return String(value || '').replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  }
+
+  // Laeuft spaeter IN Streamer.bot: schreibt eine Protokollzeile und loest - falls
+  // ein Custom-Event eingetragen ist - dieses aus, damit beliebig viele weitere
+  // Aktionen daran haengen koennen.
+  // Das Event kommt aus den Argumenten (actCustomEvent), NICHT fest aus dem Code:
+  // alle ACT-Events teilen sich standardmaessig dieselbe Streamer.bot-Aktion, ein
+  // einbetoniertes Event wuerde beim naechsten Import die anderen ueberschreiben.
+  function buildActionSource(cfg) {
+    var lines = [
+      'using System;',
+      '',
+      'public class CPHInline',
+      '{',
+      '    public bool Execute()',
+      '    {',
+      '        string eventName; string name; string type; string player; string encounter;',
+      '        CPH.TryGetArg("actCustomEvent", out eventName);',
+      '        CPH.TryGetArg("actEventName", out name);',
+      '        CPH.TryGetArg("actEventType", out type);',
+      '        CPH.TryGetArg("actPlayer", out player);',
+      '        CPH.TryGetArg("actEncounter", out encounter);',
+      '        if (string.IsNullOrWhiteSpace(eventName)) eventName = "' + csharpString(cfg.customEvent || '') + '";',
+      '        CPH.LogInfo("[FreakShow] ACT-Event " + name + " (" + type + ") - " + player + " - " + encounter);',
+      '        if (!string.IsNullOrWhiteSpace(eventName))',
+      '        {',
+      '            CPH.TriggerCodeEvent(eventName, true);',
+      '        }',
+      '        return true;',
+      '    }',
+      '}'
+    ];
+    return lines.join('\n');
+  }
+
+  // Damit ein Custom-Event in Streamer.bot unter "Add Trigger -> Custom" ueberhaupt
+  // auswaehlbar ist, muss es einmal angemeldet werden. Das passiert in einer eigenen
+  // zweiten Aktion: schlaegt der Aufruf in einer aelteren Streamer.bot-Version fehl,
+  // bleibt die eigentliche ACT-Aktion davon unberuehrt.
+  function buildRegisterSource(item, cfg) {
+    return [
+      'using System;',
+      '',
+      'public class CPHInline',
+      '{',
+      '    public bool Execute()',
+      '    {',
+      '        CPH.RegisterCustomTrigger("' + csharpString('ACT: ' + (item.name || 'Event')) + '", "' + csharpString(cfg.customEvent) + '", new string[] { "FreakShow", "ACT" });',
+      '        CPH.LogInfo("[FreakShow] Custom-Event angemeldet: ' + csharpString(cfg.customEvent) + '");',
+      '        return true;',
+      '    }',
+      '}'
+    ].join('\n');
+  }
+
+  function buildAction(name, source) {
+    return {
+      id: stableGuid('freakshow-act-action:' + name),
+      queue: '00000000-0000-0000-0000-000000000000',
+      enabled: true,
+      excludeFromHistory: false,
+      excludeFromPending: false,
+      name: name,
+      group: 'FreakShow',
+      alwaysRun: false,
+      randomAction: false,
+      concurrent: false,
+      triggers: [],
+      subActions: [{
+        name: null,
+        description: null,
+        references: ['C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\mscorlib.dll'],
+        byteCode: btoa(unescape(encodeURIComponent(source))),
+        precompile: false,
+        delayStart: false,
+        saveResultToVariable: false,
+        saveToVariable: null,
+        id: stableGuid('freakshow-act-sub:' + name),
+        weight: 0,
+        type: 99999,
+        parentId: null,
+        enabled: true,
+        index: 0
+      }],
+      collapsedGroups: []
+    };
+  }
+
+  function buildActImport(item, cfg) {
+    var beschreibung = 'Von FreakShow erzeugt. Aktion "' + (cfg.actionName || '') + '"';
+    beschreibung += cfg.customEvent ? (', loest das Custom-Event "' + cfg.customEvent + '" aus.') : '.';
+    var actions = [buildAction(cfg.actionName, buildActionSource(cfg))];
+    if (cfg.customEvent) {
+      actions.push(buildAction(
+        'FreakShow - Event anmelden: ' + cfg.customEvent,
+        buildRegisterSource(item, cfg)
+      ));
+    }
+    return {
+      meta: {
+        name: 'FreakShow ACT: ' + (item.name || 'Event'),
+        author: 'kappiderfreak',
+        version: '1.0.0',
+        description: beschreibung,
+        autoRunAction: null,
+        minimumVersion: null
+      },
+      data: {
+        actions: actions,
+        queues: [],
+        commands: [],
+        websocketServers: [],
+        websocketClients: [],
+        timers: []
+      },
+      version: 24,
+      exportedFrom: '1.0.4',
+      minimumVersion: '1.0.0'
+    };
+  }
+
+  function toImportCode(payload) {
+    if (typeof CompressionStream !== 'function') return Promise.reject(new Error('gzip'));
+    var bytes = new TextEncoder().encode(JSON.stringify(payload));
+    var stream = new Blob([bytes]).stream().pipeThrough(new CompressionStream('gzip'));
+    return new Response(stream).arrayBuffer().then(function (buffer) {
+      var gz = new Uint8Array(buffer);
+      var prefix = new TextEncoder().encode('SBAE');
+      var all = new Uint8Array(prefix.length + gz.length);
+      all.set(prefix, 0);
+      all.set(gz, prefix.length);
+      var binary = '';
+      for (var i = 0; i < all.length; i++) binary += String.fromCharCode(all[i]);
+      return btoa(binary);
+    });
+  }
+
+  function actFallbackCopy(value) {
+    return new Promise(function (resolve, reject) {
+      var area = document.createElement('textarea');
+      area.value = String(value || '');
+      area.setAttribute('readonly', 'readonly');
+      area.style.position = 'fixed';
+      area.style.left = '-10000px';
+      document.body.appendChild(area);
+      area.select();
+      var ok = false;
+      try { ok = document.execCommand('copy'); } catch (error) {}
+      document.body.removeChild(area);
+      if (ok) resolve(); else reject(new Error('copy'));
+    });
+  }
+
+  function actCopyText(value) {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      return navigator.clipboard.writeText(String(value || '')).catch(function () { return actFallbackCopy(value); });
+    }
+    return actFallbackCopy(value);
+  }
+
+  function setImportButton(label) {
+    var button = byId('ge-act-import');
+    if (button) button.textContent = label;
+  }
+
+  function copyActImportCode() {
+    var item = selectedItem();
+    if (!isActItem(item)) return;
+    var cfg = ensureConfig(item);
+    if (!cfg.actionName) {
+      setImportButton(tr('Erst einen Aktionsnamen eintragen', 'Enter an action name first', 'Introduce primero un nombre de accion'));
+      window.setTimeout(applyLabels, 2600);
+      return;
+    }
+    toImportCode(buildActImport(item, cfg))
+      .then(function (code) { return actCopyText(code); })
+      .then(function () {
+        setImportButton(tr('Kopiert - in Streamer.bot einfuegen', 'Copied - paste into Streamer.bot', 'Copiado - pegalo en Streamer.bot'));
+        window.setTimeout(applyLabels, 3200);
+      })
+      .catch(function () {
+        setImportButton(tr('Kopieren fehlgeschlagen', 'Copy failed', 'Error al copiar'));
+        window.setTimeout(applyLabels, 2600);
+      });
+  }
 
   function savedActUrl() {
     try { return String(window.localStorage.getItem('kappi.conn.actUrl') || '').trim(); } catch (e) { return ''; }
@@ -61,6 +279,7 @@
       eventKind: 'kill',
       dpsThreshold: 10000,
       actionName: 'FreakShow - ACT Event',
+      customEvent: '',
       videoId: '',
       cooldownMs: 750
     };
@@ -145,7 +364,7 @@
       '.game-event-act-field>input,.game-event-act-field>select{width:100%;box-sizing:border-box}',
       '.game-event-act-input-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px}',
       '.game-event-act-help{font-size:10px;line-height:1.4;color:var(--t-muted,#8ea0b8)}',
-      '.game-event-act-actions{display:flex;justify-content:flex-end;align-items:center;gap:10px;width:100%;flex-wrap:wrap}',
+      '.game-event-act-actions{display:flex;margin-top:auto;justify-content:flex-end;align-items:center;gap:10px;width:100%;flex-wrap:wrap}',
       /* Der Verbindungszustand steckt direkt im ACT-Badge. Dadurch bleibt die
          Zeile wie in allen anderen Tabs dreispaltig: Typ · Name · Schalter. */
       '.game-event-type-act{transition:border-color .16s ease,color .16s ease,background-color .16s ease}',
@@ -153,7 +372,7 @@
       '.game-event-type-act.act-status-partial{border-color:#d7963b!important;color:#f0b85f!important;background:rgba(215,150,59,.12)!important}',
       '.game-event-type-act.act-status-full{border-color:#38d477!important;color:#77efaa!important;background:rgba(56,212,119,.12)!important}',
       '[data-game-event-id]>.switch{justify-self:end;margin-left:auto}',
-      '@media(max-width:1360px){.game-event-act-layout{grid-template-columns:minmax(0,1fr)}.game-event-act-settings{grid-template-columns:repeat(2,minmax(0,1fr))}.game-event-act-help{grid-column:1/-1}}',
+      '@media(max-width:2100px){.game-event-act-layout{grid-template-columns:minmax(0,1fr)}.game-event-act-settings{grid-template-columns:repeat(2,minmax(0,1fr))}.game-event-act-help{grid-column:1/-1}}',
       '@media(max-width:720px){.game-event-act-settings{grid-template-columns:minmax(0,1fr)}}'
     ].join('');
     document.head.appendChild(style);
@@ -183,13 +402,14 @@
           '<label class="game-event-act-field game-control-setting-field"><span data-gea-label="kind"></span><select id="ge-act-kind"><option value="combat_start"></option><option value="combat_end"></option><option value="kill"></option><option value="death"></option><option value="top_dps"></option><option value="dps_threshold"></option></select></label>' +
           '<label id="ge-act-threshold-field" class="game-event-act-field game-control-setting-field"><span data-gea-label="threshold"></span><input id="ge-act-threshold" type="number" min="1" max="999999999" step="100"></label>' +
           '<label class="game-event-act-field game-control-setting-field"><span data-gea-label="action"></span><input id="ge-act-action" type="text" maxlength="180"></label>' +
+          '<label class="game-event-act-field game-control-setting-field"><span data-gea-label="customEvent"></span><input id="ge-act-custom-event" type="text" maxlength="120" placeholder="z. B. ff14_tod"></label>' +
           '<label class="game-event-act-field game-control-setting-field"><span data-gea-label="video"></span><select id="ge-act-video"></select></label>' +
           '<label class="game-event-act-field game-control-setting-field"><span data-gea-label="cooldown"></span><input id="ge-act-cooldown" type="number" min="0" max="600000" step="250"></label>' +
           '<div class="game-event-act-help" data-gea-label="gate"></div>' +
           '<div class="game-event-act-help" data-gea-label="variables"></div>' +
         '</aside>' +
       '</div>' +
-      '<div class="game-event-act-actions game-control-actions ed-slot-actions"><button id="ge-act-connect" type="button"></button><button id="ge-act-test" type="button" class="btn-success"></button></div>';
+      '<div class="game-event-act-actions game-control-actions ed-slot-actions"><button id="ge-act-import" type="button" class="btn-primary"></button><button id="ge-act-test" type="button" class="btn-success"></button></div>';
     editor.appendChild(editorRoot);
     bindEditorEvents();
     return editorRoot;
@@ -204,6 +424,7 @@
       kind: tr('ACT-Ereignis', 'ACT event', 'Evento de ACT'),
       threshold: tr('DPS-Grenze', 'DPS threshold', 'Umbral de DPS'),
       action: tr('Streamer.bot-Aktion', 'Streamer.bot action', 'Acción de Streamer.bot'),
+      customEvent: tr('Custom-Event für weitere Aktionen (optional)', 'Custom event for further actions (optional)', 'Evento personalizado para más acciones (opcional)'),
       video: tr('Video einblenden', 'Show video', 'Mostrar vídeo'),
       cooldown: tr('Sperrzeit nach Auslösung (ms)', 'Cooldown after trigger (ms)', 'Espera tras activar (ms)'),
       gate: tr('Sicherheitsprüfung: ACT/OverlayPlugin und die eingetragene Spiel-EXE müssen gleichzeitig laufen. Sonst wird nichts ausgelöst.', 'Safety check: ACT/OverlayPlugin and the configured game EXE must be running at the same time. Otherwise nothing triggers.', 'Comprobación: ACT/OverlayPlugin y el EXE del juego configurado deben estar activos a la vez. De lo contrario no se activa nada.'),
@@ -224,8 +445,13 @@
     ];
     if (select) for (var i = 0; i < select.options.length; i++) select.options[i].textContent = optionLabels[i];
     text('ge-act-refresh', tr('Aktualisieren', 'Refresh', 'Actualizar'));
-    text('ge-act-connect', tr('ACT neu verbinden', 'Reconnect ACT', 'Reconectar ACT'));
     text('ge-act-test', tr('Event testen', 'Test event', 'Probar evento'));
+    text('ge-act-import', tr('Streamer.bot-Code kopieren', 'Copy Streamer.bot code', 'Copiar código de Streamer.bot'));
+    var importButton = byId('ge-act-import');
+    if (importButton) importButton.title = tr(
+      'Erzeugt einen Importcode für Streamer.bot: die Aktion oben samt Protokollzeile und - falls gesetzt - dem Custom-Event, an das weitere Aktionen andocken koennen. Einmal in Streamer.bot einfuegen.',
+      'Creates a Streamer.bot import code: the action above with a log line and, if set, the custom event other actions can hook into. Paste once into Streamer.bot.',
+      'Crea un codigo de importacion para Streamer.bot: la accion de arriba con una linea de registro y, si se indica, el evento personalizado al que pueden engancharse otras acciones. Pegalo una vez en Streamer.bot.');
   }
 
   function applyGeometry() {
@@ -463,6 +689,7 @@
           actTopPlayer: snapshot.topPlayer,
           actTopDps: snapshot.topDps,
           actEncounter: snapshot.encounter,
+          actCustomEvent: cfg.customEvent || '',
           actTimestamp: timestamp
         }
       });
@@ -642,10 +869,11 @@
     byId('ge-act-kind').addEventListener('change', function () { saveCurrent(function (item, cfg) { cfg.eventKind = byId('ge-act-kind').value; }, true); syncThresholdField(); });
     byId('ge-act-threshold').addEventListener('change', function () { saveCurrent(function (item, cfg) { cfg.dpsThreshold = clamp(byId('ge-act-threshold').value, 1, 999999999, 10000); }, true); });
     byId('ge-act-action').addEventListener('change', function () { saveCurrent(function (item, cfg) { cfg.actionName = String(byId('ge-act-action').value || '').trim(); }); });
+    byId('ge-act-custom-event').addEventListener('change', function () { saveCurrent(function (item, cfg) { cfg.customEvent = cleanEventName(byId('ge-act-custom-event').value); byId('ge-act-custom-event').value = cfg.customEvent; }); });
+    byId('ge-act-import').onclick = copyActImportCode;
     byId('ge-act-video').addEventListener('change', function () { saveCurrent(function (item, cfg) { cfg.videoId = byId('ge-act-video').value; }); });
     byId('ge-act-cooldown').addEventListener('change', function () { saveCurrent(function (item, cfg) { cfg.cooldownMs = clamp(byId('ge-act-cooldown').value, 0, 600000, 750); }); });
     byId('ge-act-refresh').onclick = function () { loadProcesses(true); };
-    byId('ge-act-connect').onclick = function () { loadProcesses(true); connectAct(true); };
     byId('ge-act-test').onclick = function () {
       var item = api.find(api.selectedId());
       if (!isActItem(item)) return;
@@ -669,6 +897,7 @@
     byId('ge-act-kind').value = cfg.eventKind;
     byId('ge-act-threshold').value = cfg.dpsThreshold;
     byId('ge-act-action').value = cfg.actionName || '';
+    if (byId('ge-act-custom-event')) byId('ge-act-custom-event').value = cfg.customEvent || '';
     byId('ge-act-cooldown').value = cfg.cooldownMs;
     populateProcesses();
     populateVideos(cfg.videoId);

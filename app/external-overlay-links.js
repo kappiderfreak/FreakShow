@@ -19,6 +19,7 @@
   var EXTERNAL_LINKS_POLL_MS = 1000;
   var lastSignature = '';
   var lastPreviewSignature = '';
+  var lastPreviewPayload = null;
   var lastPreviewAckAt = 0;
   var bridgeLinks = null;
   var bridgeMonitorWidth = 0;
@@ -444,8 +445,9 @@
   }
 
   function applyConnection(link) {
-    var cfg = getConnection();
     var url = link.url;
+    if (/^\/app\/obs-scene\.html\?scene=[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(url)) return url;
+    var cfg = getConnection();
     var profile = link.profile || 'auto';
     var provider = overlayProviderFor(url);
 
@@ -844,10 +846,11 @@
   }
 
   function renderPositionPreview(payload) {
+    lastPreviewPayload = payload;
     var layer = ensurePreviewLayer();
     var items = activePositionPreviewItems(payload);
     reportPositionPreview(items);
-    var signature = items.length ? positionThemeAccent + '|' + JSON.stringify(items) : 'hidden';
+    var signature = items.length ? positionThemeAccent + '|' + window.innerWidth + 'x' + window.innerHeight + '|' + JSON.stringify(items) : 'hidden';
     if (signature === lastPreviewSignature) return;
     lastPreviewSignature = signature;
 
@@ -894,8 +897,9 @@
     } catch (err) {}
   }
 
-  function makeFrame(link) {
-    var frame = document.createElement('iframe');
+  // Re-measure the existing browsing context: changing CSS must not restart
+  // the embedded overlay, its animations or its connection.
+  function applyFrameGeometry(frame, link) {
     var area = normalizeArea(link.area);
     var sourceWidth = bridgeMonitorWidth || window.innerWidth || 1920;
     var sourceHeight = bridgeMonitorHeight || window.innerHeight || 1080;
@@ -906,19 +910,6 @@
     var baseHeight = area.preset === 'full' ? sourceHeight : Math.min(area.height, sourceHeight);
     var visualX = area.preset === 'full' ? 0 : Math.max(0, Math.min(area.x, Math.max(0, sourceWidth - baseWidth * contentScale)));
     var visualY = area.preset === 'full' ? 0 : Math.max(0, Math.min(area.y, Math.max(0, sourceHeight - baseHeight * contentScale)));
-    frame.title = link.name || 'External Overlay';
-    // Kein Referer senden -> wie eine OBS-Browserquelle. Streamlabs & Co. liefern
-    // sonst 404, wenn ein fremder Referer (127.0.0.1:<Port>) mitgeschickt wird.
-    frame.referrerPolicy = 'no-referrer';
-    frame.setAttribute('referrerpolicy', 'no-referrer');
-    // Der Wunsch "Hintergrund entfernen" wird ueber den Fensternamen mitgegeben und
-    // MUSS vor der Adresse gesetzt werden: Nur dann kennt ihn das Overlay-Dokument
-    // schon beim allerersten Bild. Eine Nachricht kaeme erst nach dem Laden - genau
-    // dazwischen war der dunkle Hintergrund kurz zu sehen.
-    frame.name = link.transparentBg === true ? 'freakshow-overlay-nobg' : 'freakshow-overlay';
-    frame.src = applyConnection(link);
-    frame.allow = 'autoplay; fullscreen; clipboard-read; clipboard-write; local-network-access; local-network; loopback-network';
-    frame.setAttribute('allowtransparency', 'true');
     frame.style.position = 'absolute';
     frame.style.left = Math.round(visualX * scaleX) + 'px';
     frame.style.top = Math.round(visualY * scaleY) + 'px';
@@ -956,6 +947,25 @@
     // bleibt als Anker an der gespeicherten Position.
     frame.style.transformOrigin = '0 0';
     frame.style.transform = contentScale === 1 ? 'none' : ('scale(' + contentScale + ')');
+
+  }
+
+  function makeFrame(link) {
+    var frame = document.createElement('iframe');
+    frame.title = link.name || 'External Overlay';
+    // Kein Referer senden -> wie eine OBS-Browserquelle. Streamlabs & Co. liefern
+    // sonst 404, wenn ein fremder Referer (127.0.0.1:<Port>) mitgeschickt wird.
+    frame.referrerPolicy = 'no-referrer';
+    frame.setAttribute('referrerpolicy', 'no-referrer');
+    // Der Wunsch "Hintergrund entfernen" wird ueber den Fensternamen mitgegeben und
+    // MUSS vor der Adresse gesetzt werden: Nur dann kennt ihn das Overlay-Dokument
+    // schon beim allerersten Bild. Eine Nachricht kaeme erst nach dem Laden - genau
+    // dazwischen war der dunkle Hintergrund kurz zu sehen.
+    frame.name = link.transparentBg === true ? 'freakshow-overlay-nobg' : 'freakshow-overlay';
+    frame.src = applyConnection(link);
+    frame.allow = 'autoplay; fullscreen; clipboard-read; clipboard-write; local-network-access; local-network; loopback-network';
+    frame.setAttribute('allowtransparency', 'true');
+    applyFrameGeometry(frame, link);
 
     frame.style.border = '0';
     frame.style.margin = '0';
@@ -1001,12 +1011,16 @@
       '|' + (window.innerWidth || sourceWidth) + 'x' + (window.innerHeight || sourceHeight);
   }
 
-  // Alles, was DIESES eine Overlay ausmacht. Nur wenn sich hier etwas aendert,
-  // muss sein Fenster neu aufgebaut werden.
-  function linkPartSignature(link) {
+  // Only document settings require a new browsing context. Geometry can be
+  // updated on the existing iframe, including crop and content scale.
+  function framePartSignature(link) {
     return link.id + '|' + link.name + '|' + applyConnection(link) +
       '|bg' + (link.transparentBg === true ? '1' : '0') +
-      '|mute' + (link.muted === true ? '1' : '0') +
+      '|mute' + (link.muted === true ? '1' : '0');
+  }
+
+  function linkPartSignature(link) {
+    return framePartSignature(link) +
       '|scale' + normalizeContentScale(link.contentScale) +
       '|crop' + JSON.stringify(normalizeCrop(link.crop)) +
       '|' + JSON.stringify(normalizeArea(link.area));
@@ -1059,17 +1073,17 @@
     // laedt es neu. Die Stapelreihenfolge kommt deshalb ueber z-index, nicht ueber
     // die Reihenfolge im Baum.
     var layer = ensureLayer();
-    var geo = geometryKey();
     var stillThere = {};
     backgroundFrames = [];
 
     for (var i = 0; i < links.length; i++) {
       var link = links[i];
       var id = String(link.id || link.url || '');
-      var sig = geo + '|' + linkPartSignature(link);
+      var sig = framePartSignature(link);
       var known = activeFrames[id];
       var keep = known && known.signature === sig && known.frame.parentNode === layer;
       if (keep) {
+        applyFrameGeometry(known.frame, link);
         known.frame.style.zIndex = String(1000 - i);
         backgroundFrames.push({ id: id, frame: known.frame });
       } else {
@@ -1097,7 +1111,9 @@
   // bereit, wenn das Overlay startet. Die iframes laden dann ins Leere und
   // wuerden ewig leer bleiben. Darum: Erreichbarkeit der externen Links testen
   // und die Frames SOFORT neu laden, sobald das Internet da ist. ---
-  var netKnownGood = false;
+  // Initial success is not a recovery. Reload only after an observed failure
+  // or an explicit browser online event.
+  var netReloadNeeded = false;
   var netProbeTimer = null;
   var NET_PROBE_MS = 3000;
 
@@ -1115,10 +1131,10 @@
 
   function probeInternet() {
     var probe = externalProbeUrl();
-    if (!probe || typeof fetch !== 'function') { netKnownGood = true; return; }
+    if (!probe || typeof fetch !== 'function') { netReloadNeeded = false; return; }
     fetch(probe, { mode: 'no-cors', cache: 'no-store' }).then(function () {
-      if (!netKnownGood) {
-        netKnownGood = true;
+      if (netReloadNeeded) {
+        netReloadNeeded = false;
         log('Internet erreichbar - lade externe Overlay-Links neu.');
         // Hier ist ein ECHTES Neuladen gewollt: Die Fenster sind ins Leere
         // geladen, solange das Netz fehlte. Darum ausnahmsweise alle verwerfen.
@@ -1127,7 +1143,7 @@
       }
       stopNetProbe();
     }).catch(function () {
-      netKnownGood = false; // weiter warten; Timer laeuft
+      netReloadNeeded = true; // weiter warten; Timer laeuft
     });
   }
 
@@ -1141,7 +1157,7 @@
   }
 
   window.addEventListener('online', function () {
-    netKnownGood = false;   // Verbindung kam (neu) - Frames sicherheitshalber neu laden
+    netReloadNeeded = true;   // Verbindung kam (neu) - Frames sicherheitshalber neu laden
     startNetProbe();
   });
 
@@ -1207,7 +1223,10 @@
   window.addEventListener('storage', function (event) {
     if (!event || event.key === STORAGE_KEY || event.key === LEGACY_STORAGE_KEY) render(true);
   });
-  window.addEventListener('resize', function () { render(false); });
+  window.addEventListener('resize', function () {
+    render(false);
+    renderPositionPreview(lastPreviewPayload);
+  });
   window.setInterval(function () { render(false); }, RELOAD_MS);
   window.setInterval(pollPositionPreview, POSITION_PREVIEW_POLL_MS);
   window.setInterval(pollPositionTheme, POSITION_THEME_POLL_MS);
