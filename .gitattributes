@@ -1,4 +1,5 @@
 # Embedded assets and native build provenance must retain their exact bytes.
+* -text
 app/** -text
 obs-plugin/** -text
 EmbeddedBridge.ps1 -text
