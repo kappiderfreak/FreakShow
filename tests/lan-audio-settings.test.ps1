@@ -3,7 +3,7 @@ $root=Split-Path -Parent $PSScriptRoot
 $source=Get-Content -LiteralPath (Join-Path $root 'EmbeddedBridge.ps1') -Raw
 $ast=[Management.Automation.Language.Parser]::ParseInput($source,[ref]$null,[ref]$null)
 function Check($condition,$message){if(-not $condition){throw $message}}
-foreach($name in @('Assert-ProgramObject','ConvertTo-ProgramNumber','ConvertTo-ProgramBoolean','Normalize-ProgramSettings','Save-ProgramSettings','Get-ProgramSettingsPath','Save-ProgramAudioSettings','Test-ObsRequestOrigin','Test-ProgramLocalRequest','Test-ControlToken')){
+foreach($name in @('Assert-ProgramObject','ConvertTo-ProgramNumber','ConvertTo-ProgramBoolean','Normalize-ProgramSettings','Save-ProgramSettings','Get-ProgramSettingsPath','Save-ProgramAudioSettings','Test-ObsRequestOrigin','Test-ProgramControlRequest','Test-ControlToken')){
  $fn=$ast.Find({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$true)
  Check ($null -ne $fn) ('Missing behavior: '+$name)
  . ([scriptblock]::Create($fn.Extent.Text))
@@ -27,7 +27,7 @@ Check (Test-ControlToken $headers) 'Fixture token gate'
 & $route
 Check ($code -eq 200 -and ($body|ConvertFrom-Json).volume -eq 25 -and ($body|ConvertFrom-Json).muted) 'LAN audio save failed'
 Check ($stored.startup.outputMode -eq 'off' -and $stored.startup.delaySeconds -eq 12 -and $stored.defaults.video.volume -eq 77) 'Audio save changed another section'
-Check (-not (Test-ProgramLocalRequest $headers $remoteIp $ControlToken)) 'Administrative route was widened'
+Check (Test-ProgramControlRequest $headers $remoteIp $ControlToken) 'Trusted LAN settings request rejected'
 foreach($invalid in @('{"volume":101,"muted":false}','{"volume":"25","muted":false}','{"volume":25,"muted":"false"}','{"volume":null,"muted":false}','{"volume":25,"muted":null}','{}','{"startup":{"outputMode":"on"}}','{"audio":{"volume":10}}','null','[]')){
  $script:requestBody=$invalid;$before=$writes;& $route;Check ($code -eq 400 -and $writes -eq $before) ('Invalid audio payload accepted: '+$invalid)
 }

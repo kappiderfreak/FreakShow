@@ -5,12 +5,14 @@ $tokens=$null; $errors=$null
 $ast=[Management.Automation.Language.Parser]::ParseInput($source,[ref]$tokens,[ref]$errors)
 function Check($condition,$message) { if(-not $condition){throw $message} }
 function Reject($action,$message) { $rejected=$false; try { & $action } catch { $rejected=$true }; Check $rejected $message }
-$functions=@('Get-ProgramSettingsPath','Assert-ProgramObject','ConvertTo-ProgramNumber','ConvertTo-ProgramBoolean','Normalize-ProgramSettings','Read-ProgramSettings','Get-ProgramInstallationRoot','Assert-ProgramWritePath','Assert-ProgramMediaDirectory','Write-ProgramFilesTransaction','Save-ProgramSettings','Normalize-ProgramBackupFiles','Get-ProgramBackup','Restore-ProgramBackup','Test-ProgramContentRootChanged','Set-ProgramContentRoot','Get-PendingContentRoot','Test-ProgramLocalRequest','Initialize-ProgramOutput','Read-OverlayOutputEnabled','ConvertTo-SafeDouble','Clamp-Int','Build-ImageOverlayJson','Normalize-VideoOverlayItem','Escape-JsonString','Update-ProgramConnectionStatus')
+$functions=@('Get-ProgramSettingsPath','Assert-ProgramObject','ConvertTo-ProgramNumber','ConvertTo-ProgramBoolean','Normalize-ProgramSettings','Read-ProgramSettings','Get-ProgramInstallationRoot','Assert-ProgramWritePath','Assert-ProgramMediaDirectory','Write-ProgramFilesTransaction','Save-ProgramSettings','Normalize-ProgramBackupFiles','Get-ProgramBackup','Restore-ProgramBackup','Test-ProgramContentRootChanged','Set-ProgramContentRoot','Get-PendingContentRoot','Test-ObsRequestOrigin','Test-ProgramControlRequest','Initialize-ProgramOutput','Read-OverlayOutputEnabled','ConvertTo-SafeDouble','Clamp-Int','Build-ImageOverlayJson','Normalize-VideoOverlayItem','Escape-JsonString','Update-ProgramConnectionStatus')
 foreach($name in $functions) {
   $fn=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$true)
   Check ($null -ne $fn) ('Missing behavior: '+$name)
   . ([scriptblock]::Create($fn.Extent.Text))
 }
+$Port=18081
+function Get-LocalMachineIps {return @('192.0.2.10')}
 $fixture=Join-Path 'G:/ki/temp' ('freakshow-program-test-'+[Guid]::NewGuid().ToString('N'))
 $UiStatePath=Join-Path $fixture 'data/config/ui-state.json'
 $ContentRoot=Join-Path $fixture 'Content'
@@ -73,13 +75,13 @@ try {
   Reject { Set-ProgramContentRoot '\\server\share' } 'Remote media root accepted'
   Reject { Set-ProgramContentRoot $fixture } 'Parent folder exposing configuration accepted'
   Reject { Set-ProgramContentRoot (Split-Path -Parent $UiStatePath) } 'Private config as media root accepted'
-  Check (Test-ProgramLocalRequest @{ 'x-kappi-token'='ok';host='127.0.0.1:18081';origin='http://127.0.0.1:18081' } '127.0.0.1' 'ok') 'Trusted request rejected'
-  Check (-not (Test-ProgramLocalRequest @{ 'x-kappi-token'='ok';origin='https://evil.invalid' } '127.0.0.1' 'ok')) 'Foreign origin accepted'
-  Check (-not (Test-ProgramLocalRequest @{ 'x-kappi-token'='ok' } '192.168.1.5' 'ok')) 'LAN request accepted'
+  Check (Test-ProgramControlRequest @{ 'x-kappi-token'='ok';host='127.0.0.1:18081';origin='http://127.0.0.1:18081' } '127.0.0.1' 'ok') 'Trusted request rejected'
+  Check (-not (Test-ProgramControlRequest @{ 'x-kappi-token'='ok';origin='https://evil.invalid' } '127.0.0.1' 'ok')) 'Foreign origin accepted'
+  Check (-not (Test-ProgramControlRequest @{ 'x-kappi-token'='ok' } '192.168.1.5' 'ok')) 'Missing Host accepted'
   $Port=18181
-  Check (Test-ProgramLocalRequest @{ 'x-kappi-token'='ok';host='127.0.0.1:18181';origin='http://127.0.0.1:18181' } '127.0.0.1' 'ok') 'Configured Origin port rejected'
-  Check (-not (Test-ProgramLocalRequest @{ 'x-kappi-token'='ok';host='127.0.0.1:18081';origin='http://127.0.0.1:18081' } '127.0.0.1' 'ok')) 'Foreign Origin port accepted'
-  Check (-not (Test-ProgramLocalRequest @{ 'x-kappi-token'='wrong';host='127.0.0.1:18181';origin='http://127.0.0.1:18181' } '127.0.0.1' 'ok')) 'Configured port bypassed token validation'
+  Check (Test-ProgramControlRequest @{ 'x-kappi-token'='ok';host='127.0.0.1:18181';origin='http://127.0.0.1:18181' } '127.0.0.1' 'ok') 'Configured Origin port rejected'
+  Check (-not (Test-ProgramControlRequest @{ 'x-kappi-token'='ok';host='127.0.0.1:18081';origin='http://127.0.0.1:18081' } '127.0.0.1' 'ok')) 'Foreign Origin port accepted'
+  Check (-not (Test-ProgramControlRequest @{ 'x-kappi-token'='wrong';host='127.0.0.1:18181';origin='http://127.0.0.1:18181' } '127.0.0.1' 'ok')) 'Configured port bypassed token validation'
   $Port=18081
   $AutostartLaunch=$true
   Initialize-ProgramOutput
@@ -102,13 +104,13 @@ try {
   $method='POST';$path='/config-restore';$headers=@{'x-kappi-token'='ok';host='127.0.0.1:18081';origin='http://127.0.0.1:18081'};$ControlToken='ok';$remoteIp='192.168.1.5';$contentLength=1
   $script:requestBody=$backup|ConvertTo-Json -Depth 30 -Compress
   & $route
-  Check ($responseCode -eq 403) 'Restore route allowed LAN client'
+  Check ($responseCode -eq 200) 'Restore route rejected approved LAN client'
   $remoteIp='127.0.0.1';$path='/program-settings';$script:requestBody='{"audio":{"volume":24}}'
   & $route
   Check ($responseCode -eq 200 -and ($responseBody|ConvertFrom-Json).audio.volume -eq 24) 'Program POST route failed'
   $method='GET';$path='/program-settings'
   & $route
-  Check (($responseBody|ConvertFrom-Json).startup.outputMode -eq 'last') 'GET lost existing section'
+  Check (($responseBody|ConvertFrom-Json).startup.outputMode -eq $backup.files.'program-settings.json'.startup.outputMode) 'GET lost existing section'
   $method='POST';$path='/program-update-check';$EmbeddedHost=$true;$script:requestBody='{}'
   & $route
   Check ($responseCode -eq 200 -and ($responseBody|ConvertFrom-Json).queued -eq $true) 'Update check was not queued'

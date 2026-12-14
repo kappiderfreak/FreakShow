@@ -163,23 +163,16 @@ function Save-ProgramAudioSettings {
   if ($null -eq $Value -or $Value -is [array]) { throw 'Audio settings object required' }
   Assert-ProgramObject $Value @('volume','muted')
   if ($null -eq $Value.volume -or $null -eq $Value.muted) { throw 'Volume and mute values required' }
-  # Only playback controls are available over LAN; administrative sections stay local.
+  # Preserve the audio-only payload contract for playback controls.
   $saved = Save-ProgramSettings ([pscustomobject]@{audio=$Value})
   return $saved.audio
 }
-function Test-ProgramLocalRequest {
+# Trusted settings from either of this installation's HTTP addresses. The global
+# client-IP allowlist runs before these routes; token and own-host/origin stay required.
+function Test-ProgramControlRequest {
   param([hashtable]$Headers,[string]$RemoteIp,[string]$Token)
-  $ip=$RemoteIp -replace '^::ffff:',''
-  if($ip -ne '127.0.0.1' -and $ip -ne '::1'){return $false}
   if(-not $Headers.ContainsKey('x-kappi-token') -or $Headers['x-kappi-token'] -cne $Token){return $false}
-  $expectedPort=18081
-  $configuredPort=Get-Variable -Name Port -ValueOnly -ErrorAction SilentlyContinue
-  if($null -ne $configuredPort -and [int]$configuredPort -ge 1 -and [int]$configuredPort -le 65535){$expectedPort=[int]$configuredPort}
-  $originPattern='^http://(127\.0\.0\.1|localhost|\[::1\]):'+$expectedPort+'$'
-  $hostPattern='^(127\.0\.0\.1|localhost|\[::1\]):'+$expectedPort+'$'
-  if(-not $Headers.ContainsKey('host') -or [string]$Headers['host'] -notmatch $hostPattern){return $false}
-  if($Headers.ContainsKey('origin') -and [string]$Headers['origin'] -notmatch $originPattern){return $false}
-  return $true
+  return (Test-ObsRequestOrigin -Headers $Headers)
 }
 function Get-PendingContentRoot {
   try { return [string](([IO.File]::ReadAllText((Join-Path (Split-Path -Parent $UiStatePath) 'content-root.json')) | ConvertFrom-Json -ErrorAction Stop).path) } catch {return ''}
@@ -2777,7 +2770,7 @@ function Write-ImageOverlaysJson {
   $tempPath = $ImageOverlaysPath + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
   try {
     [IO.File]::WriteAllText($tempPath, $json, [Text.UTF8Encoding]::new($true))
-    if ([IO.File]::Exists($ImageOverlaysPath)) { [IO.File]::Replace($tempPath, $ImageOverlaysPath, $null) }
+    if ([IO.File]::Exists($ImageOverlaysPath)) { [IO.File]::Replace($tempPath, $ImageOverlaysPath, [NullString]::Value) }
     else { [IO.File]::Move($tempPath, $ImageOverlaysPath) }
   } finally {
     if ([IO.File]::Exists($tempPath)) { [IO.File]::Delete($tempPath) }
@@ -4710,7 +4703,7 @@ while ($true) {
 
     # Audio settings API: ordinary playback controls for approved local/LAN clients.
     # The global IP allowlist still runs before this route. Reuse the OBS control
-    # same-origin/own-host check without widening the administrative settings API.
+    # same-origin/own-host check shared with the program settings API.
     if ($path -eq '/audio-settings') {
       if (-not (Test-ControlToken -Headers $headers) -or -not (Test-ObsRequestOrigin -Headers $headers)) {
         Write-HttpResponse -Stream $stream -StatusCode 403 -Reason 'Forbidden' -Body '{"ok":false,"error":"Same-origin audio request required"}'
@@ -4732,11 +4725,12 @@ while ($true) {
     }
     # End audio settings API.
 
-    # Program settings API: changes, backups and local paths are host-only even
-    # when another device has permission to operate ordinary overlay controls.
+    # Program settings API: approved clients use the same controls over LAN and loopback.
+    # Token and same-origin/own-host checks protect sensitive GET responses;
+    # public playback/default preferences remain readable by approved clients.
     if (@('/program-settings','/program-info','/program-folder','/content-root','/config-backup','/config-restore','/program-update-check') -contains $path) {
-      if(($method -ne 'GET' -or $path -ne '/program-settings') -and -not (Test-ProgramLocalRequest $headers $remoteIp $ControlToken)) {
-        Write-HttpResponse -Stream $stream -StatusCode 403 -Reason 'Forbidden' -Body '{"ok":false,"error":"Local trusted settings request required"}'
+      if(($method -ne 'GET' -or $path -ne '/program-settings') -and -not (Test-ProgramControlRequest $headers $remoteIp $ControlToken)) {
+        Write-HttpResponse -Stream $stream -StatusCode 403 -Reason 'Forbidden' -Body '{"ok":false,"error":"Trusted same-origin settings request required"}'
         continue
       }
       try {
@@ -5015,12 +5009,8 @@ while ($true) {
     }
 
     if ($method -eq 'GET' -and $path.StartsWith('/obs/', [StringComparison]::Ordinal)) {
-      $localObsHost = '^(127\.0\.0\.1|localhost|\[::1\]):' + $Port + '$'
-      if (($remoteIp -replace '^::ffff:', '') -notin @('127.0.0.1', '::1') -or
-          $headers['host'] -notmatch $localObsHost -or
-          ($headers.ContainsKey('sec-fetch-site') -and $headers['sec-fetch-site'] -notin @('same-origin', 'none')) -or
-          ($headers.ContainsKey('origin') -and $headers['origin'] -notmatch ('^http://' + $localObsHost.Substring(1)))) {
-        Write-HttpResponse -Stream $stream -StatusCode 403 -Reason 'Forbidden' -Body '{"error":"OBS scenes are available locally only"}'
+      if (-not (Test-ObsRequestOrigin -Headers $headers)) {
+        Write-HttpResponse -Stream $stream -StatusCode 403 -Reason 'Forbidden' -Body '{"error":"Same-origin OBS request required"}'
         continue
       }
       if ($path -eq '/obs/scenes') {
@@ -5169,9 +5159,8 @@ while ($true) {
     }
 
     if ($method -eq 'POST' -and $path -eq '/audio-output-device/discover') {
-      if (($remoteIp -replace '^::ffff:', '') -notin @('127.0.0.1', '::1') -or
-          $headers['origin'] -notmatch ('^http://(127\.0\.0\.1|localhost|\[::1\]):' + $Port + '$')) {
-        Write-HttpResponse -Stream $stream -StatusCode 403 -Reason 'Forbidden' -Body '{"error":"local FreakShow settings required"}'
+      if (-not (Test-ProgramControlRequest $headers $remoteIp $ControlToken)) {
+        Write-HttpResponse -Stream $stream -StatusCode 403 -Reason 'Forbidden' -Body '{"error":"Trusted same-origin settings request required"}'
         continue
       }
       $now = Get-NowMilliseconds

@@ -124,11 +124,13 @@ test('a completed search without matching output response relocalizes its retry 
   assert.equal(h.fields['audio-output-device-status'].textContent, 'La salida de FreakShow no ha respondido. Repite la búsqueda.');
 });
 
-test('remote and unreachable output messages are translated', async () => {
+test('LAN offers device discovery and unreachable output messages translate', async () => {
   const remote = await fixture(normal, 'en', '192.0.2.1');
-  assert.equal(remote.fields['audio-output-device-status'].textContent, 'Open device selection on the PC running FreakShow to search for devices.');
+  assert.ok(remote.select.options.some(option => option.value === '__discover__'));
+  await remote.change('__discover__');
+  assert.ok(remote.requests.some(request => request.url.endsWith('/discover') && request.options.method === 'POST'));
   remote.language('es');
-  assert.equal(remote.fields['audio-output-device-status'].textContent, 'Abre la selección de dispositivos en el PC donde se ejecuta FreakShow para buscar dispositivos.');
+  assert.equal(remote.fields['audio-output-device-status'].textContent, 'No se encontraron más dispositivos de salida.');
   remote.fail(true); await remote.update(normal);
   assert.equal(remote.fields['audio-output-device-status'].textContent, 'Los ajustes de audio no están disponibles en este momento.');
   remote.language('en');

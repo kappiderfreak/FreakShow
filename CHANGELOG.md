@@ -1,5 +1,14 @@
 # FreakShow – Änderungen
 
+## 1.7.0
+
+- Bildvorschauen in der Gesamtübersicht verwenden jetzt denselben Medienpfad wie der Bilder-Editor. Sie laden über Loopback und die eigene LAN-Adresse aus /content/, auch bei Leerzeichen und Sonderzeichen im Dateinamen. Gespeicherte Bildpfade und Positionen bleiben unverändert.
+
+- Bilder reagieren beim Ein-/Ausblenden und Positionieren schneller: erfolgreiche Abfragen folgen nach 250 ms statt des bisherigen 1500-ms-Intervalls. Es läuft stets nur eine Bildabfrage; bei Ausfällen werden die Wiederholungen bis auf 5 Sekunden verlängert. Fehlerantworten verändern die zuletzt gültige Bildanzeige nicht.
+
+- Bilder lassen sich wieder zuverlässig ein- und ausschalten: Der atomare Austausch vorhandener Bildlisten funktioniert nun auch unter der eingebetteten Windows-PowerShell-Laufzeit. Fehlgeschlagene Speicherungen werden gemeldet und der Bildschalter zurückgesetzt.
+- Programmeinstellungen, Sicherung/Wiederherstellung, Medienordner, Updateprüfung und Audiogerätesuche sind über die eigene LAN-Adresse und Loopback gleichermaßen bedienbar. Gerätefreigabe, Kontroll-Token und Herkunftsprüfung bleiben erhalten. OBS-Szenenlisten und der ältere PNG-Bildabruf sind ebenfalls über beide Adressen für freigegebene Geräte erreichbar. Diese Leseabfragen benötigen keinen Bedien-Token; Gerätefreigabe und Prüfung der eigenen Herkunft gelten weiterhin.
+
 ## 1.6.10
 
 - Die Vorschau der Gesamtübersicht passt auf breiten Fenstern in die Höhe zwischen Hinweisen und Bedienelementen. Dadurch entfällt die zusätzliche rechte Editor-Scrollleiste, ohne Speicherfelder abzuschneiden oder das Seitenverhältnis zu ändern. Schmale Fenster scrollen weiterhin mit der Seite.

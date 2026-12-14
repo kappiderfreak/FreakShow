@@ -3,8 +3,10 @@ $root=Split-Path -Parent $PSScriptRoot
 $source=[IO.File]::ReadAllText((Join-Path $root 'EmbeddedBridge.ps1'))
 $tokens=$null;$errors=$null
 $ast=[Management.Automation.Language.Parser]::ParseInput($source,[ref]$tokens,[ref]$errors)
-$names=@('Get-ProgramSettingsPath','Get-ProgramInstallationRoot','Assert-ProgramWritePath','Assert-ProgramMediaDirectory','Assert-ProgramObject','ConvertTo-ProgramNumber','ConvertTo-ProgramBoolean','Normalize-ProgramSettings','Read-ProgramSettings','Save-ProgramSettings','Write-ProgramFilesTransaction','Normalize-ProgramBackupFiles','Get-ProgramBackup','Restore-ProgramBackup','Test-ProgramContentRootChanged','Set-ProgramContentRoot','Test-ProgramLocalRequest','ConvertTo-SafeDouble','Clamp-Int','Build-ImageOverlayJson','Normalize-VideoOverlayItem','Escape-JsonString')
+$names=@('Get-ProgramSettingsPath','Get-ProgramInstallationRoot','Assert-ProgramWritePath','Assert-ProgramMediaDirectory','Assert-ProgramObject','ConvertTo-ProgramNumber','ConvertTo-ProgramBoolean','Normalize-ProgramSettings','Read-ProgramSettings','Save-ProgramSettings','Write-ProgramFilesTransaction','Normalize-ProgramBackupFiles','Get-ProgramBackup','Restore-ProgramBackup','Test-ProgramContentRootChanged','Set-ProgramContentRoot','Test-ObsRequestOrigin','Test-ProgramControlRequest','ConvertTo-SafeDouble','Clamp-Int','Build-ImageOverlayJson','Normalize-VideoOverlayItem','Escape-JsonString')
 foreach($name in $names){$fn=$ast.Find({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$true);if($fn){. ([scriptblock]::Create($fn.Extent.Text))}}
+$Port=18081
+function Get-LocalMachineIps {return @('192.0.2.10')}
 $fixture=Join-Path 'G:/ki/temp' ('freakshow-review-'+[guid]::NewGuid().ToString('N'))
 $install=Join-Path $fixture 'installation';$alias=Join-Path $fixture 'alias';$outside=Join-Path $fixture 'outside'
 $failures=[Collections.Generic.List[string]]::new()
@@ -51,9 +53,9 @@ try{
   }
   Case 'program requests reject a foreign or missing Host header' {
     $Port=18181
-    Check (-not (Test-ProgramLocalRequest @{'x-kappi-token'='ok';host='attacker.invalid:18181'} '127.0.0.1' 'ok')) 'Foreign Host accepted'
-    Check (-not (Test-ProgramLocalRequest @{'x-kappi-token'='ok'} '127.0.0.1' 'ok')) 'Missing Host accepted'
-    Check (Test-ProgramLocalRequest @{'x-kappi-token'='ok';host='localhost:18181'} '127.0.0.1' 'ok') 'Actual local Host rejected'
+    Check (-not (Test-ProgramControlRequest @{'x-kappi-token'='ok';host='attacker.invalid:18181'} '127.0.0.1' 'ok')) 'Foreign Host accepted'
+    Check (-not (Test-ProgramControlRequest @{'x-kappi-token'='ok'} '127.0.0.1' 'ok')) 'Missing Host accepted'
+    Check (Test-ProgramControlRequest @{'x-kappi-token'='ok';host='localhost:18181'} '127.0.0.1' 'ok') 'Actual local Host rejected'
   }
   Case 'config subtree junction cannot redirect writes' {
     $danger=Join-Path $install 'data/config/redirect'

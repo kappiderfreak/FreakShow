@@ -7608,7 +7608,7 @@
   <script src="/app/video-command-import.js?v=20261202-command3"></script>
   <script src="/app/overlay-group-layout.js?v=20261202-design1"></script>
   <script src="/app/position-overview.js?v=20261203-fit1"></script>
-  <script src="/app/position-overview-adapter.js?v=20261202-design1"></script>
+  <script src="/app/position-overview-adapter.js?v=20261212-preview1"></script>
   <script src="/app/media-group-position.js?v=20261202-position1"></script>
   <link rel="stylesheet" href="/app/position-overview.css?v=20261203-fit1">
   <script src="/app/chat-workspace.js?v=20261202-design1"></script>
@@ -11135,7 +11135,7 @@
       function createPositionAdapter() {
         var locked = [];
         var adapter = window.FreakShowPositionOverviewAdapter.createAdapter({
-          getState: positionState, groupOfKind: groupOfMedia, mediaGroups: function (kind) { return getMediaPositionGroups().forKind(kind); },
+          getState: positionState, mediaUrl: videoMediaUrl, groupOfKind: groupOfMedia, mediaGroups: function (kind) { return getMediaPositionGroups().forKind(kind); },
           groupOf: linkGroupOf, groups: getLinkGroupLayoutController, setOverlayArea: setLinkArea, normalizeVideo: normalizeVideoArea,
           save: { overlay: function (done) { saveStoredLinks(done); }, image: function (done) { saveImageOverlays(done); }, video: function (done) { saveVideoOverlays(true, done); }, note: saveNotePositions },
           beforeSave: function (kind) {
@@ -20874,7 +20874,6 @@
         var status = byId('audio-output-device-status');
         var url = window.BRIDGE_ORIGIN + '/audio-output-device';
         var token = window.BRIDGE_CONTROL_TOKEN;
-        var local = ['127.0.0.1', 'localhost', '[::1]'].includes(window.location.hostname);
         var loading = null;
         var saving = false;
         var saveVersion = 0;
@@ -20920,7 +20919,7 @@
               if (item[3]) option.dataset.audioNumber = item[3];
               return option;
             }));
-            if (local) {
+            {
               var search = new Option(audioText('audioDeviceDiscover'), '__discover__');
               search.setAttribute('data-i18n-ignore', '');
               search.dataset.audioText = 'audioDeviceDiscover';
@@ -20929,7 +20928,7 @@
             }
             optionsKey = key;
           }
-          if (local) select.lastElementChild.disabled = !!config.discoveryRequest;
+          select.lastElementChild.disabled = !!config.discoveryRequest;
           if (select.value !== savedDevice) select.value = savedDevice;
           select.disabled = false;
 
@@ -20954,7 +20953,7 @@
           else if (!runtime) showStatus('audioDeviceWaiting');
           else if (!runtime.supported) showStatus('audioDeviceUnsupported');
           else if (messages[runtime.discoveryState]) showStatus(messages[runtime.discoveryState]);
-          else if (!devices.length) showStatus(local ? 'audioDeviceNoneLocal' : 'audioDeviceNoneRemote');
+          else if (!devices.length) showStatus('audioDeviceNoneLocal');
           else showStatus('');
         }
 
@@ -27652,6 +27651,8 @@
       // ---- Bilder-Reiter: Bild-/GIF-Overlays positionieren ----
       var BRIDGE_IMAGE_OVERLAYS_URL = window.BRIDGE_ORIGIN + '/image-overlays';
       var imageOverlays = [];
+      var imageToggleRevision = 0;
+      var imageToggleRevisions = Object.create(null);
       var selectedImageId = null;
       var draggedImageId = null;
       var IMAGE_RESIZE_HANDLES_KEY = 'kappi.image.resizeHandles';
@@ -28110,11 +28111,21 @@
         // die .switch-on-Klasse nach dem Rendern wieder auf enabled zurueck (wie bei cheatIsOn).
         var enCb = document.createElement('input'); enCb.type = 'checkbox'; enCb.checked = (im.enabled || imgTrigVisible[im.id]);
         enCb.onchange = function () {
+          var previous = im.enabled;
+          var revision = ++imageToggleRevision;
+          imageToggleRevisions[im.id] = revision;
           im.enabled = enCb.checked;
           // Manueller Klick beendet auch eine per Streamer.bot ausgeloeste Laufzeit-Einblendung –
           // sonst springt der Schalter sofort wieder auf "An" (Anzeige = enabled ODER Trigger).
           delete imgTrigVisible[im.id];
-          saveImageOverlays(); renderImageOverlays();
+          saveImageOverlays(function (ok) {
+            if (!ok && imageToggleRevisions[im.id] === revision && imageById(im.id) === im) {
+              im.enabled = previous;
+              renderImageOverlays();
+              reconcileImageActivation(im, revision);
+            }
+          });
+          renderImageOverlays();
         };
         var enTrack = document.createElement('span'); enTrack.className = 'switch-track';
         enLbl.appendChild(enCb); enLbl.appendChild(enTrack);
@@ -28663,6 +28674,28 @@
         }, 0);
       }
 
+      // A timeout may happen after a write was accepted. Read back only this
+      // activation flag so late replies cannot overwrite a newer click or position draft.
+      function reconcileImageActivation(im, revision) {
+        try {
+          var request = new XMLHttpRequest();
+          request.open('GET', BRIDGE_IMAGE_OVERLAYS_URL + '?t=' + Date.now(), true);
+          request.timeout = 4000;
+          request.onload = function () {
+            if (!(request.status >= 200 && request.status < 300) || imageToggleRevisions[im.id] !== revision || imageById(im.id) !== im) return;
+            try {
+              var saved = JSON.parse(request.responseText || '{}');
+              var match = (saved.images || []).find(function (entry) { return entry.id === im.id; });
+              if (match && typeof match.enabled === 'boolean' && im.enabled !== match.enabled) {
+                im.enabled = match.enabled;
+                renderImageOverlays();
+              }
+            } catch (_) {}
+          };
+          request.send();
+        } catch (_) {}
+      }
+
       function saveImageOverlays(done) {
         syncMediaPositions('image');
         try {
@@ -28670,10 +28703,14 @@
           xhr.open('POST', BRIDGE_IMAGE_OVERLAYS_URL, true);
           xhr.setRequestHeader('Content-Type', 'application/json');
           xhr.timeout = 4000;
-          if (done) xhr.onload = function () { done(positionOverviewResponseOk(xhr)); };
+          xhr.onload = function () {
+            var ok = positionOverviewResponseOk(xhr);
+            if (!ok) log(monitorTargetText('Bilder konnten nicht gespeichert werden.', 'Images could not be saved.', 'No se pudieron guardar las imágenes.'), null, 'warn');
+            if (done) done(ok);
+          };
           xhr.onerror = xhr.ontimeout = xhr.onabort = function () { if (done) done(false); log('Bilder konnten nicht gespeichert werden (Bridge erreichbar?).', null, 'warn'); };
           xhr.send(JSON.stringify({ images: imageOverlays }));
-        } catch (e) { if (done) done(false); }
+        } catch (e) { if (done) done(false); log(monitorTargetText('Bilder konnten nicht gespeichert werden.', 'Images could not be saved.', 'No se pudieron guardar las imágenes.'), null, 'warn'); }
       }
 
       // ===== Bilder-Editor-Bedienelemente (Transparenz, Größe, Farbe, Trigger) =====

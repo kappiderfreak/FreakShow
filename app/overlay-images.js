@@ -141,22 +141,44 @@
     }
   }
 
+  // One request at a time: fast while healthy, slower retries while the bridge
+  // is unavailable. A failed response must not erase the last valid image list.
+  var pollInFlight = false;
+  var pollDelay = 250;
   function fetchAndRender() {
+    if (pollInFlight) return;
+    pollInFlight = true;
+    var completed = false;
+    function finish(ok) {
+      if (completed) return;
+      completed = true;
+      pollInFlight = false;
+      pollDelay = ok ? 250 : Math.min(5000, Math.max(500, pollDelay * 2));
+      setTimeout(fetchAndRender, pollDelay);
+    }
     try {
       var xhr = new XMLHttpRequest();
       xhr.open('GET', BRIDGE + '?t=' + Date.now(), true);
       xhr.timeout = 2500;
       xhr.onload = function () {
+        var ok = false;
         try {
-          var r = JSON.parse(xhr.responseText || '{}');
-          var images = r.images || [];
-          lastImages = images;
-          var sig = JSON.stringify(images);
-          if (sig !== lastSig) { lastSig = sig; render(images); }
+          if (xhr.status >= 200 && xhr.status < 300) {
+            var r = JSON.parse(xhr.responseText || '{}');
+            if (r && r.ok !== false && Array.isArray(r.images)) {
+              var images = r.images;
+              lastImages = images;
+              var sig = JSON.stringify(images);
+              if (sig !== lastSig) { render(images); lastSig = sig; }
+              ok = true;
+            }
+          }
         } catch (e) {}
+        finish(ok);
       };
+      xhr.onerror = xhr.ontimeout = xhr.onabort = function () { finish(false); };
       xhr.send();
-    } catch (e) {}
+    } catch (e) { finish(false); }
   }
 
   // --- Streamer.bot Custom-Event -> Bild ein-/ausblenden (Toggle je Event) ---
@@ -186,8 +208,6 @@
   }
 
   fetchAndRender();
-  // Schnelles Intervall, damit Bewegen/Ausblenden im Overlay flott nachzieht.
-  setInterval(fetchAndRender, 1500);
   // Streamer.bot-Client evtl. erst spaeter bereit -> mit Wiederholung binden.
   if (!bindTrigger()) {
     var _tries = 0;

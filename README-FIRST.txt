@@ -1,4 +1,4 @@
-FreakShow 1.6.10
+FreakShow 1.7.0
 ===============
 
 Diese Veroeffentlichung enthaelt den aktuellen Funktionsstand.
@@ -74,3 +74,8 @@ Important:
   saved Streamer.bot connection details.
 - Windows SmartScreen may warn about an unsigned EXE on first run.
 - To quit, right-click the tray icon and choose Exit.
+
+LAN-Zugriff / LAN access
+- Ohne zusaetzliche IP-Freigaben ist nur der eigene Rechner zugelassen.
+- Freigegebene Geraete koennen die Bedienseite und OBS-Szenenlisten/-Vorschaubilder abrufen. OBS-Leseabfragen benoetigen keinen zusaetzlichen Bedien-Token; Schreibzugriffe behalten die Tokenpruefung.
+- Without additional IP access entries, only this computer is allowed. Approved devices can access the control page and OBS scene lists/previews. OBS reads need no additional control token; writes retain token checks.

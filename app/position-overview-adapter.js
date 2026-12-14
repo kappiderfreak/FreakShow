@@ -23,7 +23,7 @@
           entry.minWidth = kind === 'video' ? monitor.width * .08 : kind === 'note'?monitor.width*.05*factor:kind === 'image' ? monitor.width * .01 * factor : factor;
           entry.minHeight = kind === 'video' ? monitor.height * .08 : kind === 'note'?monitor.height*.04*factor:kind === 'image' ? monitor.height * .01 * factor : factor;
           entry.maxWidth = monitor.width * factor*(kind==='note'?.9:1); entry.maxHeight = monitor.height * factor*(kind==='note'?.95:1);
-          if (kind === 'image') entry.preview = item.path || '';
+          if (kind === 'image') entry.preview = options.mediaUrl ? options.mediaUrl(item.path || '') : (item.path || '');
           entry.signature = JSON.stringify([kind, item.id, item.url || item.path || item.videoPath || '', binding, area, item.contentScale, item.freePosition, item.freePositionOutside, item.targetMonitor, entry.autoHeight, monitor]);
           entries.push(entry);
         });

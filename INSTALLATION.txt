@@ -2,7 +2,7 @@ FreakShow - Installation mit Administratorrechten
 ================================================
 
 1. Das Setup-ZIP in einen normalen Ordner entpacken.
-2. FreakShow-Setup-1.6.10.exe starten und die Windows-Abfrage bestaetigen.
+2. FreakShow-Setup-1.7.0.exe starten und die Windows-Abfrage bestaetigen.
 3. Den Installationsordner waehlen. Fuer ein Update den bisherigen echten
    Programmordner verwenden. Verzeichnisverknuepfungen werden abgelehnt.
 4. "Autostart fuer diesen Windows-Benutzer einrichten" nach Wunsch aktivieren.
