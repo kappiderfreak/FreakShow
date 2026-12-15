@@ -24,7 +24,8 @@ assert.notEqual(generatorEnd, -1, 'Ende des Streamer.bot-Codegenerators fehlt');
 const generated = Function(
   settings.slice(generatorStart, generatorEnd) + '\nreturn streamerbotActionCode;'
 )()('BA_TEST');
-assert.match(generated, /new JProperty\("BA_TEST", true\)/);
+assert.match(generated, /serialize\("BA_TEST"\)/);
+assert.doesNotMatch(generated, /^using /m);
 assert.match(generated, /foreach \(var pair in args\)/);
 assert.match(generated, /CPH\.WebsocketBroadcastJson/);
 

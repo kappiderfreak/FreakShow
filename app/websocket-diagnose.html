@@ -7605,7 +7605,7 @@
   <script src="/app/obs-connection-ui.js?v=20261203-panel1"></script>
   <script src="/app/program-settings-ui.js?v=20261203-audio-lan1"></script>
   <script src="/app/streamerbot-integration.js?v=20261202-import1"></script>
-  <script src="/app/video-command-import.js?v=20261202-command3"></script>
+  <script src="/app/video-command-import.js?v=20261215-copy2"></script>
   <script src="/app/overlay-group-layout.js?v=20261202-design1"></script>
   <script src="/app/position-overview.js?v=20261203-fit1"></script>
   <script src="/app/position-overview-adapter.js?v=20261212-preview1"></script>
@@ -13579,34 +13579,59 @@
 
       // Baut den fertigen Streamer.bot-C#-Aktionscode für einen Trigger-Namen.
       function streamerbotActionCode(trigger) {
-        var t = String(trigger || '').replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-        return 'using System;\n'
-          + 'using Newtonsoft.Json.Linq;\n\n'
-          + 'public class CPHInline\n'
-          + '{\n'
-          + '    public bool Execute()\n'
-          + '    {\n'
-          + '        JObject data = new JObject(new JProperty("' + t + '", true));\n'
-          + '        try\n'
-          + '        {\n'
-          + '            foreach (var pair in args)\n'
-          + '            {\n'
-          + '                if (String.Equals(pair.Key, "' + t + '", StringComparison.OrdinalIgnoreCase)) continue;\n'
-          + '                try\n'
-          + '                {\n'
-          + '                    data[pair.Key] = pair.Value == null ? JValue.CreateNull() : JToken.FromObject(pair.Value);\n'
-          + '                }\n'
-          + '                catch\n'
-          + '                {\n'
-          + '                    data[pair.Key] = pair.Value == null ? "" : pair.Value.ToString();\n'
-          + '                }\n'
-          + '            }\n'
-          + '        }\n'
-          + '        catch { }\n'
-          + '        CPH.WebsocketBroadcastJson(data.ToString());\n'
-          + '        return true;\n'
-          + '    }\n'
-          + '}';
+        var t = JSON.stringify(String(trigger || '')).replace(/\u0085/g, '\\u0085').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+        // Resolve Streamer.bot's bundled serializer at runtime so a fresh C# action
+        // compiles with its standard references. Json.NET still handles every value.
+        return [
+          '// FreakShow: replace the complete Execute C# Code editor, then Compile.',
+          'public class CPHInline',
+          '{',
+          '    public bool Execute()',
+          '    {',
+          '        try',
+          '        {',
+          '            System.Type jsonType = null;',
+          '            foreach (var assembly in System.AppDomain.CurrentDomain.GetAssemblies())',
+          '            {',
+          '                if (!System.String.Equals(assembly.GetName().Name, "Newtonsoft.Json", System.StringComparison.OrdinalIgnoreCase)) continue;',
+          '                jsonType = assembly.GetType("Newtonsoft.Json.JsonConvert", false);',
+          '                if (jsonType != null) break;',
+          '            }',
+          '            if (jsonType == null) jsonType = System.Type.GetType("Newtonsoft.Json.JsonConvert, Newtonsoft.Json", true);',
+          '            var method = jsonType.GetMethod("SerializeObject", new System.Type[] { typeof(object) });',
+          '            if (method == null) throw new System.InvalidOperationException("Json.NET serializer unavailable.");',
+          '            var serialize = (System.Func<object, string>)System.Delegate.CreateDelegate(typeof(System.Func<object, string>), method);',
+          '            var data = new System.Text.StringBuilder();',
+          '            data.Append("{").Append(serialize(' + t + ')).Append(":true");',
+          '            try',
+          '            {',
+          '                foreach (var pair in args)',
+          '                {',
+          '                    if (System.String.Equals(pair.Key, ' + t + ', System.StringComparison.OrdinalIgnoreCase)) continue;',
+          '                    string key, value;',
+          '                    try',
+          '                    {',
+          '                        key = serialize(pair.Key);',
+          '                        try { value = serialize(pair.Value); }',
+          '                        catch { value = serialize(pair.Value == null ? "" : pair.Value.ToString()); }',
+          '                    }',
+          '                    catch { continue; }',
+          '                    data.Append(",").Append(key).Append(":").Append(value);',
+          '                }',
+          '            }',
+          '            catch { }',
+          '            data.Append("}");',
+          '            CPH.WebsocketBroadcastJson(data.ToString());',
+          '            return true;',
+          '        }',
+          '        catch (System.Exception ex)',
+          '        {',
+          '            CPH.LogError("FreakShow video trigger: " + ex.Message);',
+          '            return false;',
+          '        }',
+          '    }',
+          '}'
+        ].join('\n');
       }
 
       function showStreamerbotCode() {
@@ -13680,10 +13705,10 @@
         var _cmLang = (typeof currentLang === 'function') ? currentLang() : 'de';
         var _cmTrig = ' <code style="color:#8fd6a6;">' + escapeHtml(trigger) + '</code>';
         hint.innerHTML = (_cmLang === 'en'
-          ? 'In Streamer.bot: <b>Actions</b> → new action → sub-action <b>Core → C# → Execute C# Code</b> → paste the code → <b>Compile</b>. Sends to the overlay:'
+          ? 'In Streamer.bot: <b>Actions</b> → new action → sub-action <b>Core → C# → Execute C# Code</b> → replace all existing code → <b>Find Refs</b> → <b>Compile</b>. If the code uses Newtonsoft.Json, include Newtonsoft.Json.dll under <b>References</b>. Sends to the overlay:'
           : _cmLang === 'es'
-            ? 'En Streamer.bot: <b>Actions</b> → nueva acción → sub-acción <b>Core → C# → Execute C# Code</b> → pega el código → <b>Compile</b>. Envía al overlay:'
-            : 'In Streamer.bot: <b>Actions</b> → neue Action → Sub-Action <b>Core → C# → Execute C# Code</b> → Code einfügen → <b>Compile</b>. Sendet an das Overlay:') + _cmTrig;
+            ? 'En Streamer.bot: <b>Actions</b> → nueva acción → sub-acción <b>Core → C# → Execute C# Code</b> → sustituye todo el código existente → <b>Find Refs</b> → <b>Compile</b>. Si el código usa Newtonsoft.Json, añade Newtonsoft.Json.dll en <b>References</b>. Envía al overlay:'
+            : 'In Streamer.bot: <b>Actions</b> → neue Action → Sub-Action <b>Core → C# → Execute C# Code</b> → vorhandenen Code vollständig ersetzen → <b>Find Refs</b> → <b>Compile</b>. Wenn der Code Newtonsoft.Json nutzt: unter <b>References</b> Newtonsoft.Json.dll hinzufügen. Sendet an das Overlay:') + _cmTrig;
 
         var ta = document.createElement('textarea');
         ta.readOnly = true;

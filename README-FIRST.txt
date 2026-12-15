@@ -1,4 +1,4 @@
-FreakShow 1.7.0
+FreakShow 1.7.1
 ===============
 
 Diese Veroeffentlichung enthaelt den aktuellen Funktionsstand.

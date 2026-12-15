@@ -9,6 +9,7 @@ const api=require('../app/video-command-import.js');
  assert.equal(c.ignoreBotAccount,true);assert.equal(c.ignoreInternal,true);assert.equal(c.sources,1);
  assert.equal(a.triggers.length,1);assert.equal(a.triggers[0].commandId,c.id);assert.equal(a.triggers[0].type,401);assert.equal(a.triggers[0].enabled,true);
  assert.equal(Buffer.from(a.subActions[0].byteCode,'base64').toString('utf8'),source);
+ assert.deepEqual(a.subActions[0].references,['mscorlib.dll']);
  const ids=x=>[x.data.actions[0].id,x.data.actions[0].subActions[0].id,x.data.actions[0].triggers[0].id,x.data.commands[0].id];
  assert.deepEqual(ids(api.build(name,source+'\n',true)),ids(p));assert.equal(new Set(ids(p)).size,4);assert.notDeepEqual(ids(api.build('Other',source,true)),ids(p));
  assert.equal(api.build('!Horror',source,true).data.commands[0].command,'!Horror');assert.equal(api.build('Horror',source,true).data.commands[0].command,'Horror');

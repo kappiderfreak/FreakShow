@@ -1,5 +1,10 @@
 # FreakShow – Änderungen
 
+## 1.7.1
+
+- Der kopierte C#-Code für Video-Trigger kompiliert jetzt mit den Standardreferenzen einer neuen Streamer.bot-Aktion. Er benötigt keine zusätzlichen Newtonsoft-DLL-Verweise und keine using-Direktiven. Die mit Streamer.bot gelieferte JSON-Bibliothek verarbeitet die Ereignisdaten weiterhin; Trigger, Zahlen, Listen und Sonderzeichen bleiben erhalten. Nicht serialisierbare Einzelwerte blockieren nachfolgende Variablen nicht.
+- Der Video-Code-Dialog erklärt auf Deutsch, Englisch und Spanisch das vollständige Ersetzen des Editorinhalts mit Strg+A bzw. Ctrl+A. Manuell kopierter Code und importierte Video-Aktionen verwenden denselben geprüften Quelltext.
+
 ## 1.7.0
 
 - Bildvorschauen in der Gesamtübersicht verwenden jetzt denselben Medienpfad wie der Bilder-Editor. Sie laden über Loopback und die eigene LAN-Adresse aus /content/, auch bei Leerzeichen und Sonderzeichen im Dateinamen. Gespeicherte Bildpfade und Positionen bleiben unverändert.
